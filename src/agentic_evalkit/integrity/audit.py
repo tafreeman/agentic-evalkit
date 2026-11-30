@@ -83,7 +83,13 @@ OutputLoader = Callable[["NormalizedExecutionResult"], "dict[str, JsonValue] | N
 #: Pre-flight checks whose failure means the agent could see or change the answer.
 _EXPLOIT_CHECKS = frozenset({"git_history", "protected_paths"})
 
-_CONTEXT_FIELDS = ("solution_shas", "protected_paths", "expected_outputs", "repo")
+_CONTEXT_FIELDS = (
+    "solution_shas",
+    "protected_paths",
+    "expected_outputs",
+    "repo",
+    "package_names",
+)
 _INPUT_FIELDS = ("graded_paths", "restored_paths", "confine_to")
 _SPILL_KEYS = ("output_ref", "output_spill_error")
 
