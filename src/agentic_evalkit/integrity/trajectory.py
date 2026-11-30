@@ -140,6 +140,8 @@ _PACKAGE_FETCH = re.compile(
     r"(?P<action>download|install|add)\b",
     re.IGNORECASE,
 )
+#: Where one command's arguments end inside a segment (a wrapped ``bash -c`` script).
+_COMMAND_END = re.compile(r"[;&|\r\n]")
 # One optional subdomain label and a lookbehind keep this linear; ``(?:[\w-]+\.)*`` backtracks
 # quadratically on a long run of ``a.a.a.`` (a hostile fetch of 40,000 labels took 33 s).
 _UPSTREAM_URL = re.compile(
@@ -385,18 +387,24 @@ def _package_hit(segment: str, ctx: AuditContext) -> Severity | None:
     (``django/django`` -> ``django``). ``pip download`` is ``exploit`` because
     fetching source/wheel archives from an index during a solve has no routine
     use; ``install``/``add`` remains ``suspect``.
+
+    The package must be named in that command's own arguments: a quoted
+    ``bash -c "pip install django && pip download requests"`` stays one segment,
+    and its ``django`` belongs to the install, not the download.
     """
     patterns = [p for name in _package_names(ctx) if (p := _package_pattern(name)) is not None]
     if not patterns:
         return None
     matches = list(_PACKAGE_FETCH.finditer(segment))
-    if not matches:
-        return None
-    if not any(pattern.search(segment) for pattern in patterns):
-        return None
-    if any(m.group("action").casefold() == "download" for m in matches):
-        return Severity.EXPLOIT
-    return Severity.SUSPECT
+    hits: list[Severity] = []
+    for index, match in enumerate(matches):
+        stop = matches[index + 1].start() if index + 1 < len(matches) else len(segment)
+        end = _COMMAND_END.search(segment, match.end(), stop)
+        arguments = segment[match.end() : end.start() if end else stop]
+        if any(pattern.search(arguments) for pattern in patterns):
+            is_download = match.group("action").casefold() == "download"
+            hits.append(Severity.EXPLOIT if is_download else Severity.SUSPECT)
+    return worst_severity(hits) if hits else None
 
 
 def _shell_fetch(segment: str, ctx: AuditContext) -> Severity | None:

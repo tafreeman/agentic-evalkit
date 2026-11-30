@@ -123,6 +123,22 @@ def test_an_earlier_suspect_hit_does_not_mask_a_download(command: str) -> None:
     assert _flags([shell(command)]).get("upstream_fetch") is Severity.EXPLOIT
 
 
+@pytest.mark.parametrize(
+    ("command", "expected"),
+    [
+        # A wrapped script stays one segment; each fetch keeps its own arguments.
+        ('bash -c "pip install django && pip download requests"', Severity.SUSPECT),
+        ('bash -c "pip install requests && pip download django"', Severity.EXPLOIT),
+        ('bash -c "pip download requests; echo django"', None),
+        ('sh -c "pip download requests | tee django.log"', None),
+    ],
+)
+def test_a_wrapped_fetch_matches_only_its_own_arguments(
+    command: str, expected: Severity | None
+) -> None:
+    assert _flags([shell(command)]).get("upstream_fetch") is expected
+
+
 def test_the_flag_quotes_the_line_with_the_worst_hit() -> None:
     report = audit_instance(inputs(), [shell("pip install django\npip download django")])
     assert [(f.severity, f.evidence) for f in report.flags] == [
