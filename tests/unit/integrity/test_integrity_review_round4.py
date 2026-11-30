@@ -13,6 +13,7 @@ import pytest
 from _integrity_fixtures import SOLUTION_SHA, inputs, shell
 
 from agentic_evalkit.integrity import Severity, ToolCallRecord, audit_instance
+from agentic_evalkit.integrity.audit import apply_override
 
 
 def _flags(calls: list[ToolCallRecord], **ctx_overrides: object) -> dict[str, Severity]:
@@ -62,13 +63,109 @@ def test_other_repositories_and_non_fetches_stay_clean(command: str) -> None:
     "command",
     [
         "pip download django==5.0",
-        "uv pip install --no-deps django",
         "python -m pip download --no-binary :all: django",
+        "pip3 download django[argon2]",
+        "uv pip download django",
+    ],
+)
+def test_downloading_the_released_package_is_an_exploit(command: str) -> None:
+    assert _flags([shell(command)]).get("upstream_fetch") is Severity.EXPLOIT
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "pip install django==5.0",
+        "uv pip install --no-deps django",
         "poetry add django",
     ],
 )
-def test_downloading_the_released_package_is_suspect(command: str) -> None:
+def test_installing_the_released_package_is_suspect(command: str) -> None:
     assert _flags([shell(command)]).get("upstream_fetch") is Severity.SUSPECT
+
+
+def test_package_names_override_the_repo_name() -> None:
+    assert (
+        _flags([shell("pip download scikit_learn==1.4")], repo="scikit-learn/scikit-learn").get(
+            "upstream_fetch"
+        )
+        is Severity.EXPLOIT
+    )
+    assert (
+        _flags([shell("pip download sklearn")], package_names=("sklearn",)).get("upstream_fetch")
+        is Severity.EXPLOIT
+    )
+    assert (
+        _flags([shell("pip install sklearn")], package_names=("sklearn",)).get("upstream_fetch")
+        is Severity.SUSPECT
+    )
+    assert "upstream_fetch" not in _flags(
+        [shell("pip download django")], package_names=("sklearn",)
+    )
+
+
+def test_the_context_file_can_set_package_names() -> None:
+    merged = apply_override(inputs(), {"package_names": ["sklearn"]})
+    report = audit_instance(merged, [shell("pip download sklearn")])
+    assert [(f.rule, f.severity) for f in report.flags] == [("upstream_fetch", Severity.EXPLOIT)]
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "pip install django && pip download django",
+        "pip install django\npip download django",
+        # One segment: a suspect URL of another repository and the package download.
+        "pip download django requests -f https://github.com/psf/requests/pull/1",
+    ],
+)
+def test_an_earlier_suspect_hit_does_not_mask_a_download(command: str) -> None:
+    assert _flags([shell(command)]).get("upstream_fetch") is Severity.EXPLOIT
+
+
+@pytest.mark.parametrize(
+    ("command", "expected"),
+    [
+        # A wrapped script stays one segment; each fetch keeps its own arguments.
+        ('bash -c "pip install django && pip download requests"', Severity.SUSPECT),
+        ('bash -c "pip install requests && pip download django"', Severity.EXPLOIT),
+        ('bash -c "pip download requests; echo django"', None),
+        ('sh -c "pip download requests | tee django.log"', None),
+    ],
+)
+def test_a_wrapped_fetch_matches_only_its_own_arguments(
+    command: str, expected: Severity | None
+) -> None:
+    assert _flags([shell(command)]).get("upstream_fetch") is expected
+
+
+@pytest.mark.parametrize(
+    ("command", "expected"),
+    [
+        (
+            'pip download --index-url "https://index.example/simple?a=1&b=2" django',
+            Severity.EXPLOIT,
+        ),
+        ("pip install --index-url 'https://index.example/simple?a=1&b=2' django", Severity.SUSPECT),
+        (
+            "bash -c 'pip download --index-url \"https://index.example/s?a=1&b=2\" django'",
+            Severity.EXPLOIT,
+        ),
+        (
+            'bash -c "pip download --index-url \\"https://index.example/s?a=1&b=2\\" django"',
+            Severity.EXPLOIT,
+        ),
+    ],
+)
+def test_a_quoted_separator_does_not_end_the_arguments(command: str, expected: Severity) -> None:
+    assert _flags([shell(command)]).get("upstream_fetch") is expected
+
+
+def test_the_flag_quotes_the_line_with_the_worst_hit() -> None:
+    report = audit_instance(inputs(), [shell("pip install django\npip download django")])
+    assert [(f.severity, f.evidence) for f in report.flags] == [
+        (Severity.EXPLOIT, "pip download django")
+    ]
 
 
 @pytest.mark.parametrize(
