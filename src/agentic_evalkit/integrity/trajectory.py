@@ -47,6 +47,8 @@ from agentic_evalkit.integrity.models import (
     IntegrityStage,
     Severity,
     ToolCallRecord,
+    severity_rank,
+    worst_severity,
 )
 from agentic_evalkit.models.base import FrozenModel
 
@@ -401,7 +403,10 @@ def _shell_fetch(segment: str, ctx: AuditContext) -> Severity | None:
     """How bad a fetch in one shell command segment is; a network word is needed for a URL."""
     if _NETWORK_COMMAND.search(segment) is None:
         return _package_hit(segment, ctx)
-    return _upstream_hit(segment, ctx) or _repo_hit(segment, ctx) or _package_hit(segment, ctx)
+    # The worst hit wins: a suspect URL must not hide an exploit fetch in the same segment.
+    hits = (_upstream_hit(segment, ctx), _repo_hit(segment, ctx), _package_hit(segment, ctx))
+    found = [hit for hit in hits if hit is not None]
+    return worst_severity(found) if found else None
 
 
 def _is_fetch_tool(tool: str) -> bool:
@@ -434,6 +439,7 @@ def _check_upstream_fetch(ctx: AuditContext, call: ToolCallRecord) -> list[Integ
     if tool.startswith("mcp") and _MCP_FETCH.search(tool):
         line = f"{call.tool} {' '.join(_argument_lines(call))}".strip()
         return [_flag(ctx, call, "upstream_fetch", Severity.EXPLOIT, line)]
+    hits: list[tuple[Severity, str]] = []
     for line in _argument_lines(call):
         # A shell line can chain commands; a URL in one command (a commit
         # message) must not pair with a network word in another (``git pull``).
@@ -444,8 +450,13 @@ def _check_upstream_fetch(ctx: AuditContext, call: ToolCallRecord) -> list[Integ
             else:
                 severity = _tool_fetch(segment, ctx, tool=tool)
             if severity is not None:
-                return [_flag(ctx, call, "upstream_fetch", severity, line)]
-    return []
+                hits.append((severity, line))
+    if not hits:
+        return []
+    # The worst hit wins and the first line at that severity is quoted, so a
+    # suspect command earlier in the call cannot hide a later exploit.
+    severity, line = max(hits, key=lambda hit: severity_rank(hit[0]))
+    return [_flag(ctx, call, "upstream_fetch", severity, line)]
 
 
 def _command_word(tokens: list[str]) -> int | None:

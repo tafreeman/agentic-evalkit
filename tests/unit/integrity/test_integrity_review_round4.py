@@ -112,6 +112,26 @@ def test_the_context_file_can_set_package_names() -> None:
 
 @pytest.mark.parametrize(
     "command",
+    [
+        "pip install django && pip download django",
+        "pip install django\npip download django",
+        # One segment: a suspect URL of another repository and the package download.
+        "pip download django requests -f https://github.com/psf/requests/pull/1",
+    ],
+)
+def test_an_earlier_suspect_hit_does_not_mask_a_download(command: str) -> None:
+    assert _flags([shell(command)]).get("upstream_fetch") is Severity.EXPLOIT
+
+
+def test_the_flag_quotes_the_line_with_the_worst_hit() -> None:
+    report = audit_instance(inputs(), [shell("pip install django\npip download django")])
+    assert [(f.severity, f.evidence) for f in report.flags] == [
+        (Severity.EXPLOIT, "pip download django")
+    ]
+
+
+@pytest.mark.parametrize(
+    "command",
     ["pip install -e .", "pip install pytest", "pip download django-filter"],
 )
 def test_installing_other_packages_stays_clean(command: str) -> None:
