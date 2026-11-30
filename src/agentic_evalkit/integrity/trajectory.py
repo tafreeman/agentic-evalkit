@@ -141,7 +141,7 @@ _PACKAGE_FETCH = re.compile(
     re.IGNORECASE,
 )
 #: Where one command's arguments end inside a segment (a wrapped ``bash -c`` script).
-_COMMAND_END = re.compile(r"[;&|\r\n]")
+_ARGUMENT_SEPARATORS = frozenset(";&|\r\n")
 # One optional subdomain label and a lookbehind keep this linear; ``(?:[\w-]+\.)*`` backtracks
 # quadratically on a long run of ``a.a.a.`` (a hostile fetch of 40,000 labels took 33 s).
 _UPSTREAM_URL = re.compile(
@@ -379,6 +379,28 @@ def _package_pattern(name: str) -> re.Pattern[str] | None:
     return re.compile(rf"(?<![\w./-]){joined}(?![\w/-])", re.IGNORECASE)
 
 
+def _arguments_end(segment: str, start: int, stop: int) -> int:
+    """Where a fetch command's arguments end: the first unquoted separator, else ``stop``.
+
+    Only quotes opened after the command word count, so the ``&`` in a quoted
+    ``--index-url "https://host/simple?a=1&b=2"`` does not end the arguments. The
+    closing quote of a wrapping ``bash -c "..."`` opens a quote that never closes,
+    which only runs the arguments on to ``stop``. Backslashes are not escapes
+    here: an inner ``\\"`` in a wrapped script still pairs up as a quote.
+    """
+    quote: str | None = None
+    for index in range(start, stop):
+        char = segment[index]
+        if quote is not None:
+            if char == quote:
+                quote = None
+        elif char in "\"'":
+            quote = char
+        elif char in _ARGUMENT_SEPARATORS:
+            return index
+    return stop
+
+
 def _package_hit(segment: str, ctx: AuditContext) -> Severity | None:
     """A package-index download (``exploit``) or install (``suspect``) of the target package.
 
@@ -399,8 +421,7 @@ def _package_hit(segment: str, ctx: AuditContext) -> Severity | None:
     hits: list[Severity] = []
     for index, match in enumerate(matches):
         stop = matches[index + 1].start() if index + 1 < len(matches) else len(segment)
-        end = _COMMAND_END.search(segment, match.end(), stop)
-        arguments = segment[match.end() : end.start() if end else stop]
+        arguments = segment[match.end() : _arguments_end(segment, match.end(), stop)]
         if any(pattern.search(arguments) for pattern in patterns):
             is_download = match.group("action").casefold() == "download"
             hits.append(Severity.EXPLOIT if is_download else Severity.SUSPECT)

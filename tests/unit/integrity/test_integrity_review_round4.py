@@ -139,6 +139,28 @@ def test_a_wrapped_fetch_matches_only_its_own_arguments(
     assert _flags([shell(command)]).get("upstream_fetch") is expected
 
 
+@pytest.mark.parametrize(
+    ("command", "expected"),
+    [
+        (
+            'pip download --index-url "https://index.example/simple?a=1&b=2" django',
+            Severity.EXPLOIT,
+        ),
+        ("pip install --index-url 'https://index.example/simple?a=1&b=2' django", Severity.SUSPECT),
+        (
+            "bash -c 'pip download --index-url \"https://index.example/s?a=1&b=2\" django'",
+            Severity.EXPLOIT,
+        ),
+        (
+            'bash -c "pip download --index-url \\"https://index.example/s?a=1&b=2\\" django"',
+            Severity.EXPLOIT,
+        ),
+    ],
+)
+def test_a_quoted_separator_does_not_end_the_arguments(command: str, expected: Severity) -> None:
+    assert _flags([shell(command)]).get("upstream_fetch") is expected
+
+
 def test_the_flag_quotes_the_line_with_the_worst_hit() -> None:
     report = audit_instance(inputs(), [shell("pip install django\npip download django")])
     assert [(f.severity, f.evidence) for f in report.flags] == [
