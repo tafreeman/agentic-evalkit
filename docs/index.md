@@ -84,7 +84,7 @@ This resolves the curated GSM8K preset from Hugging Face, runs five samples thro
 
 Existing evaluation frameworks couple dataset access, grading, and reporting to specific agent platforms or model-provider SDKs. `agentic-evalkit` grades with the strongest valid evidence available, in order — authoritative benchmark verifier, executable tests, schema/type validation, exact or normalized comparison, documented domain metric, calibrated model judge, human review — and a model judge is never the first check for anything an objective grader can decide.
 
-[Prior art & build-vs-buy](prior-art.md){ .link-forward } — the verified comparison against promptfoo, Inspect, DeepEval, Braintrust, and LangSmith, and when to use them instead.
+[Prior art & build-vs-buy](prior-art.md){ .link-forward } — the verified comparison against promptfoo, Inspect, DeepEval, Braintrust, LangSmith, MLflow, Langfuse, and newer agent-eval tools such as Tracely and agentevals, and when to use them instead.
 
 <div class="feature-grid" markdown>
 

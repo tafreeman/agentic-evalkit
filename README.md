@@ -29,7 +29,11 @@ enforces to do it, shipping as of the current release (0.4.1 on PyPI):
 A documentation review of promptfoo, Inspect, DeepEval, Braintrust,
 LangSmith, MLflow, and Langfuse's own primary docs (most recently
 2026-08-04) found that none of them documents an equivalent control as a
-core concept. Exactly what was checked, on what date, what was *not*
+core concept. A lighter README-level review on 2026-12-01 added Tracely,
+agentevals, Harbor, NeMo Gym, judgeval, and UAEF: Tracely measures
+judge–human agreement, but none of the six documents withholding an
+uncalibrated judge's authority, refusing a mismatched comparison, or
+separating operational from task failures. Exactly what was checked, on what date, what was *not*
 tested (no source audit was performed on any competing project), and where
 each of those tools is the better choice instead: [docs/prior-art.md](docs/prior-art.md).
 
