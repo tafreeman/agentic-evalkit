@@ -9,14 +9,50 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `agentic_evalkit.graders.conformal` (ADR-0028): calibrates a score
+  threshold on held-out data with an exact finite-sample guarantee --
+  conformal risk control (expected loss) or a Clopper-Pearson-equivalent
+  high-probability bound for binary losses -- and returns a frozen
+  `ThresholdCertificate` that is `GATING`, `ADVISORY` (too little data) or
+  `UNAVAILABLE` (no observed threshold certifies). It is evidence for choosing a
+  threshold only; no grader imports it and it cannot open a hard gate.
+- Coding-eval integrity harness (ADR-0027): `agentic_evalkit.integrity` audits a
+  finished run for known-fix lookups, unrestored test edits and grader exploits
+  (pre-flight, diff guard, trajectory audit) and writes `integrity_report.json`
+  with `raw_pass_rate` and `clean_pass_rate`. `agentic-evalkit integrity <run_dir>`
+  runs it; an experiment may declare an `integrity:` block. A flagged run grades
+  `UNAVAILABLE` through `integrity_gated()`, never `FAIL` or `PASS`.
+  `ClaudeAgentTarget` now records its tool calls (strings capped so a file read
+  cannot bloat the report), and the tool-call record has a versioned schema at
+  `schemas/tool-call-record.v1.schema.json`. See the new Integrity audit guide.
 - Durable evaluation interfaces (ADR-0026): manifests can declare a typed
   nested field map or one explicit local component factory. Factory source,
   selected function, and literal config are fingerprinted into run provenance.
   `run --checkpoint-dir` records completed attempts for deterministic resume
   and refuses changed run semantics.
 
+### Changed
+
+- Added `hypothesis` to the dev group and property tests for `wilson_interval`,
+  `clustered_interval` and `compare_runs` symmetry (test-only).
+
 ### Fixed
 
+- Integrity audit: `upstream_fetch` now reads every tool, not only a fixed list.
+  A tool named like a fetcher (an MCP `fetch` server, a browser) is checked as
+  `WebFetch` is, including `raw`, `blob` and release URLs of the upstream
+  repository; any other tool that is not a shell, file write or local read (a
+  subagent `Task` prompt, an unknown MCP tool) is `suspect` when it names an
+  upstream pull request, issue or commit.
+- Integrity audit: `upstream_fetch` now flags a clone, fetch, `git remote add` or
+  archive download of the upstream repository (`exploit`) and a package-index
+  download or install of the instance's own package (`suspect`); a full-length SHA
+  matches a short solution SHA from the context.
+- Conformal calibration: `ThresholdCertificate` recomputes `min_required_samples`
+  from the budget, so a forged floor can no longer make a small calibration set
+  read as `UNAVAILABLE` (or a large one as `ADVISORY`). The ADR-0028 boundary test
+  now catches `from . import conformal`, `from ..graders import conformal`,
+  multi-name imports and `importlib` strings, and finds `src/` from the test file.
 - `compare_runs` no longer treats repeated attempts of one sample as
   independent: with `attempts > 1` it resamples whole `sample_id`s and
   recomputes the pooled mean per draw (cluster bootstrap on the same estimand
