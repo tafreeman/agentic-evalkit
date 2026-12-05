@@ -39,7 +39,13 @@ remediation string. In a fresh environment you should see:
   authoritative SWE-bench grading, per
   [ADR-0014](../adr/0014-swebench-docker-harness-executor.md))
 
-`doctor` exits nonzero only if a check reports `error`.
+`doctor` exits nonzero only if a check reports `error`. If your network
+blocks Hugging Face (for example, behind a strict proxy),
+`huggingface_health` shows `error` and `doctor` exits with code 3. Steps 5
+and 6 will not work in that case: `run` stops with exit code 4 and the
+error `dataset_provider_unavailable`. Use `doctor --offline` to skip the
+network check, and use a local dataset file instead (see
+[the providers guide](providers.md)).
 
 ## 3. See what's available without touching the network
 

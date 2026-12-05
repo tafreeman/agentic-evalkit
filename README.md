@@ -63,6 +63,8 @@ What each step does:
 
 Expect `passed=0 failed=5`. That is correct. The demo target always answers `"0"`, so it always fails. The point is to prove the whole pipeline works before you connect your own system.
 
+If your network blocks Hugging Face (for example, behind a strict proxy), `doctor` shows `huggingface_health` as `error` and exits with code `3`. `run` then stops with exit code `4` and the error `dataset_provider_unavailable`. `doctor --offline` skips that check. To try the pipeline without Hugging Face, point the manifest at a local file instead (see the [providers guide](docs/guides/providers.md)).
+
 Turn the JSON report into an HTML page:
 
 ```bash
