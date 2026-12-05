@@ -509,6 +509,36 @@ def test_unmatched_attempts_are_excluded_from_pairing() -> None:
     result = compare_runs(left, right, bootstrap_samples=200, seed=3)
     assert result.paired_count == 1
     assert result.sample_count == 1
+    # The dropped observations are counted, not lost silently.
+    assert result.left_only_count == 1
+    assert result.right_only_count == 1
+
+
+def test_fully_paired_runs_report_zero_unpaired_counts() -> None:
+    samples = (
+        _sample_result("s0", attempt=1, passed=True),
+        _sample_result("s1", attempt=1, passed=False),
+    )
+    left = _run(run_id="left", samples=samples)
+    right = _run(run_id="right", samples=samples)
+    result = compare_runs(left, right, bootstrap_samples=200, seed=3)
+    assert result.left_only_count == 0
+    assert result.right_only_count == 0
+
+
+def test_comparison_result_without_unpaired_counts_still_validates() -> None:
+    """Payloads written before the counts existed still load, as zero."""
+    legacy = {
+        "estimate": 0.0,
+        "lower_percentile": 0.0,
+        "upper_percentile": 0.0,
+        "paired_count": 1,
+        "sample_count": 1,
+        "seed": 1,
+    }
+    result = ComparisonResult.model_validate(legacy)
+    assert result.left_only_count == 0
+    assert result.right_only_count == 0
 
 
 def test_zero_paired_overlap_raises_incompatible_runs_naming_both_run_ids() -> None:

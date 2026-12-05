@@ -217,6 +217,14 @@ class ComparisonResult(FrozenModel):
     contributed. Unlike ``paired_count``, this is never multiplied up by
     the attempt count."""
     seed: int
+    left_only_count: int = 0
+    """How many ``(sample_id, attempt)`` observations exist only in the left
+    run and were left out of the comparison because the right run has no
+    match for them. Nonzero means the estimate covers a subset of the left
+    run, which the caller should know before trusting it. Additive and
+    optional, like ``waived_provenance_fields``."""
+    right_only_count: int = 0
+    """The same count for observations that exist only in the right run."""
     waived_provenance_fields: tuple[str, ...] = ()
     """Which provenance field names, if any, were waived because the
     caller passed ``allow_cross_environment=True`` (e.g.
@@ -429,6 +437,8 @@ def compare_runs(
     left_index = _index_by_sample_and_attempt(left)
     right_index = _index_by_sample_and_attempt(right)
     paired_keys = sorted(set(left_index) & set(right_index))
+    left_only_count = len(set(left_index) - set(right_index))
+    right_only_count = len(set(right_index) - set(left_index))
 
     if not paired_keys:
         raise IncompatibleRuns(
@@ -468,6 +478,8 @@ def compare_runs(
         paired_count=paired_count,
         sample_count=sample_count,
         seed=seed,
+        left_only_count=left_only_count,
+        right_only_count=right_only_count,
         waived_provenance_fields=tuple(waived),
     )
 
