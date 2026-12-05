@@ -9,7 +9,9 @@ Python caller and the CLI use identical code paths.
 ## Local files
 
 The `local` provider reads four formats from an allow-listed set of root
-directories:
+directories. From the CLI, the only allowed root is the current working
+directory, so the file must be inside it or in a folder below it. Saved
+experiments also allow the folder that holds the experiment file.
 
 - **JSON** — a top-level list of objects, or an object containing a
   `records` list;
@@ -28,6 +30,20 @@ Inspect a local file:
 ```bash
 agentic-evalkit datasets inspect local:./my-dataset.jsonl
 agentic-evalkit datasets preview local:./my-dataset.jsonl --limit 3
+```
+
+To run a manifest against a local file, set the `dataset` section's
+`provider` to `local` and `dataset_id` to the file's path. For example, in a
+manifest made by `init --preset gsm8k`, this runs the same GSM8K adapter and
+grader on your own rows (each row needs `question` and `answer` fields, with
+the final answer after `####` as in GSM8K):
+
+```yaml
+dataset:
+  provider: local
+  dataset_id: my-dataset.jsonl
+  config: main
+  split: test
 ```
 
 Local roots are not recursively indexed — `search` against the `local`

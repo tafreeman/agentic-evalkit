@@ -107,13 +107,32 @@ a hard-gated schema check underneath an advisory model judge with
 
 ## 5. Canonical report
 
-Run the example end to end:
+Run the example end to end from a source checkout. Start the stub agent in
+one terminal, then run the Python driver in a second terminal:
 
 ```bash
 cd examples/http_agent
-python stub_agent_server.py &   # starts the local stub agent on 127.0.0.1:8765
-agentic-evalkit run eval.yaml --limit 3 --yes
+python stub_agent_server.py     # starts the local stub agent on 127.0.0.1:8765
 ```
+
+```bash
+cd examples/http_agent
+python run_example.py
+```
+
+Expected output:
+
+```text
+outcomes: total=3 passed=3 failed=0 errors=0
+report: .../<run_id>.json
+```
+
+Do not run `agentic-evalkit run eval.yaml` for this example. The CLI only
+knows its built-in adapter and grader names, and this example uses its own
+(`http-agent-questions@1` and `agent-response-schema@1`), so the CLI stops
+with exit code 2. `eval.yaml` is there to show the shape of an HTTP
+`target` block. See [the example's README](https://github.com/tafreeman/agentic-evalkit/tree/main/examples/http_agent)
+for details.
 
 This produces the same canonical JSON report shape as every other target —
 `provenance`, `manifest`, `resolved_dataset`, `summary`, and per-sample
