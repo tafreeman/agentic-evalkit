@@ -14,7 +14,11 @@ pip install agentic-evalkit
 ```
 
 The base install includes Hugging Face dataset discovery — you do not need
-`datasets`, `pyarrow`, or Docker for this walkthrough.
+`datasets`, `pyarrow`, or Docker for this walkthrough. It does need network
+access: `doctor`, `run` on the GSM8K preset, and the `datasets` commands
+other than `curated` contact Hugging Face (the Hub API through the
+`huggingface-hub` package, and the Dataset Viewer at
+`datasets-server.huggingface.co`).
 
 ## 2. Check your environment
 
@@ -82,8 +86,9 @@ agentic-evalkit run eval.yaml --limit 5 --yes
 ```
 
 `--limit 5` overrides the manifest's sample count for a fast smoke run;
-`--yes` skips the interactive confirmation prompt (required automatically
-in noninteractive contexts such as CI). `run` prints a one-line preflight
+`--yes` skips the interactive confirmation prompt. It is required when
+`run` is not attached to an interactive terminal, such as in CI; without it
+the command stops with exit code 2. `run` prints a one-line preflight
 summary, streams live progress, then prints separated outcome counts and
 the canonical JSON report path:
 
@@ -100,7 +105,8 @@ generation, all through one manifest and no importer code.
 
 The canonical JSON report's top-level keys are `schema_version`, `run_id`,
 `provenance`, `manifest`, `resolved_dataset`, `summary`, `samples`,
-`started_at`, `finished_at`, and `generated_at`. `provenance` pins
+`started_at`, `finished_at`, `generated_at`, and `aggregates` (summary
+statistics such as a confidence interval for the pass rate). `provenance` pins
 `dataset_id`, `dataset_revision`, `config`, `split`, `adapter`, `grader`,
 `target_name`, `environment_fingerprint`, and `code_fingerprint` — every
 field needed to reproduce or compare the run later.
@@ -129,8 +135,10 @@ agentic-evalkit compare run-a.json run-b.json --bootstrap-samples 1000 --seed 0
 ```
 
 `compare` rejects incompatible runs (different dataset revision, adapter,
-grader, target, or sampling policy) with every mismatch listed, rather than
-producing a misleading delta.
+grader, target, sampling policy, or attempt count) with every mismatch
+listed, rather than producing a misleading delta. It does not check that
+both runs used the same sample selection: it compares only the samples the
+two runs share. Check the printed `paired=` count against what you expected.
 
 ## Provider failures are typed, not tracebacks
 
@@ -161,3 +169,5 @@ you pass `--debug`.
   boundary.
 - [HTTP agent example](http-agent-example.md) — a complete worked example
   evaluating a real HTTP-based agent.
+- [Experiments](experiments.md) — saved multi-arm experiments, field maps,
+  and checkpoints (not in the 0.4.1 PyPI release; install from source).

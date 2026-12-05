@@ -9,7 +9,9 @@ Python caller and the CLI use identical code paths.
 ## Local files
 
 The `local` provider reads four formats from an allow-listed set of root
-directories:
+directories. From the CLI, the only allowed root is the current working
+directory, so the file must be inside it or in a folder below it. Saved
+experiments also allow the folder that holds the experiment file.
 
 - **JSON** — a top-level list of objects, or an object containing a
   `records` list;

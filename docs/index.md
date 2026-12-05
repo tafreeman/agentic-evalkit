@@ -155,6 +155,9 @@ Existing evaluation frameworks couple dataset access, grading, and reporting to 
 - [SWE-bench](guides/swebench.md) — the preview/prediction-export workflow and harness boundary
 - [HTTP agent example](guides/http-agent-example.md) — evaluating a real tool-using agent over HTTP
 - [MLflow & Langfuse bridge](guides/mlflow-langfuse-bridge.md) — gate judge authority in MLflow and Langfuse without leaving either platform
+- [Experiments](guides/experiments.md) — saved multi-arm experiments (source install; not in the 0.4.1 PyPI release)
+- [Integrity audit](guides/integrity.md) — audit coding runs for known-fix lookups, test edits, and grader exploits (source install)
+- [Benchmark validity](guides/benchmark-validity.md) — decide what a result can claim before you run it
 </div>
 
 <div class="doc-card" markdown>
@@ -171,7 +174,7 @@ Existing evaluation frameworks couple dataset access, grading, and reporting to 
 <div class="cta-card" markdown>
 ### Evaluating a real system?
 
-Start with the [quickstart](guides/quickstart.md) for the pipeline end to end, then the [targets guide](guides/targets.md) to wire `run` to your own callable, subprocess, HTTP, or MCP-stdio system under test.
+Start with the [quickstart](guides/quickstart.md) for the pipeline end to end, then the [targets guide](guides/targets.md) to wire `run` to your own callable, subprocess, or HTTP system under test. MCP-stdio and Claude Agent SDK targets are available from the Python API.
 
 <div class="hero-actions" markdown>
 [Read the quickstart](guides/quickstart.md){ .md-button .md-button--primary }
