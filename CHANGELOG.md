@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+`main` now reports `0.5.0.dev0`, so a source install is distinguishable from
+the `0.4.1` release on PyPI. Nothing is published under this version.
+
 ### Added
 
 - `agentic_evalkit.graders.conformal` (ADR-0028): calibrates a score

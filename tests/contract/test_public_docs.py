@@ -161,7 +161,7 @@ def test_every_resolved_user_facing_file_has_no_internal_codenames() -> None:
 
 
 #: Every command path this CLI registers (root plus every subcommand and,
-#: for the ``datasets`` group, every sub-subcommand), each exercised with
+#: for the ``datasets`` and ``experiments`` groups, every sub-subcommand), each exercised with
 #: ``--help`` so a codename hidden in a docstring surfaced only through a
 #: nested ``--help`` cannot slip past a root-only check. The empty tuple is
 #: the root app itself (``agentic-evalkit --help``).
@@ -179,6 +179,15 @@ _CLI_COMMAND_PATHS = (
     ("datasets", "inspect"),
     ("datasets", "preview"),
     ("datasets", "pull"),
+    ("calibrate",),
+    ("integrity",),
+    ("experiments",),
+    ("experiments", "validate"),
+    ("experiments", "run"),
+    ("experiments", "resume"),
+    ("experiments", "status"),
+    ("experiments", "compare"),
+    ("experiments", "report"),
 )
 
 
