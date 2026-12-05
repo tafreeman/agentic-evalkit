@@ -35,6 +35,9 @@ concurrency:
   group: ${{ github.workflow }}
   cancel-in-progress: false
 
+permissions:
+  contents: read
+
 jobs:
   live-swebench:
     name: live SWE-bench harness fidelity

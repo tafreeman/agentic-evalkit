@@ -38,6 +38,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `compare` no longer drops unmatched observations silently.
+  `ComparisonResult` gains `left_only_count` and `right_only_count`
+  (additive, default 0, schema_version stays "1"), and the table output
+  prints a warning when either is nonzero, since the estimate then covers
+  only the paired subset.
 - Integrity audit: `upstream_fetch` now reads every tool, not only a fixed list.
   A tool named like a fetcher (an MCP `fetch` server, a browser) is checked as
   `WebFetch` is, including `raw`, `blob` and release URLs of the upstream

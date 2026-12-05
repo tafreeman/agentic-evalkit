@@ -251,6 +251,16 @@ def compare(
         ),
         soft_wrap=True,
     )
+    if comparison.left_only_count or comparison.right_only_count:
+        console.print(
+            safe_text(
+                f"warning: unpaired observations were left out "
+                f"(left_only={comparison.left_only_count} "
+                f"right_only={comparison.right_only_count}); "
+                "the estimate covers only the paired subset"
+            ),
+            soft_wrap=True,
+        )
 
 
 # --- report -----------------------------------------------------------------
