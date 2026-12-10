@@ -47,7 +47,7 @@ is being structurally hard to overclaim a result — treat every rule below as l
 
 ## Portfolio context
 
-Standalone publishable library + Typer CLI (`agentic-evalkit`, v0.3.0) that grades AI/agent outputs and produces the evidence for the verdict. Tracked skills: `.Codex/skills/release-gate/` and `.Codex/skills/write-adr/`.
+Standalone publishable library + Typer CLI (`agentic-evalkit`; `main` is `0.5.0.dev0`, PyPI is `0.4.1`) that grades AI/agent outputs and produces the evidence for the verdict. Tracked skills: `.Codex/skills/release-gate/` and `.Codex/skills/write-adr/`.
 
 ### Command surface deltas vs CONTRIBUTING.md
 
@@ -58,7 +58,7 @@ CONTRIBUTING.md has the full offline verification matrix, documentation build, a
 - `.Codex/skills/release-gate/scripts/run-gates.sh` takes `[--release]` and `[--live]` flags.
 - `uv sync --all-groups --locked` is what the release-gates/live-provider/live-swebench workflows install with; `ci.yml`'s own `test` job uses plain `uv sync --all-groups`.
 
-CLI surface: `doctor`, `init`, `validate`, `run`, `compare`, `report`, plus the `datasets` group (curated/search/inspect/preview/pull). `pytest-repeat` is available for flake hunting (`--count=N`).
+CLI surface: `doctor`, `init`, `validate`, `run`, `compare`, `report`, `calibrate`, `integrity`, plus the `datasets` group (curated/search/inspect/preview/pull) and the `experiments` group (validate/run/resume/status/compare/report). `tests/contract/test_public_docs.py` `_CLI_COMMAND_PATHS` lists every one of them; add new commands there too. `pytest-repeat` is available for flake hunting (`--count=N`).
 
 **Architecture:** every seam is a `@runtime_checkable` `typing.Protocol` defined once in its subpackage's `base.py` — `DatasetProvider`, `BenchmarkAdapter`, `ExecutionTarget`, `Grader`. `EvalRunner` drives dataset → adapter → target → grader → reporter but **constructs nothing**; the CLI builds everything and hands it in, and the runner declares its own local `_CatalogProtocol` rather than importing the catalog. Everything crossing a boundary subclasses `FrozenModel` (`frozen=True, extra="forbid", schema_version`). `CompositeGrader` excludes ABSTAIN/ERROR/UNAVAILABLE from the weighted mean rather than scoring them zero, and any failing `hard_gate=True` component fails the composite; a model judge may hold that gate only with calibration clearing TNR ≥ 0.95 / TPR ≥ 0.85 / age ≤ 90d plus a Wilson lower bound. Redaction is applied **once**, before any reporter runs, so no output format can leak independently.
 

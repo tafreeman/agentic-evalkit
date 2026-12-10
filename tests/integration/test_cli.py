@@ -757,6 +757,31 @@ def test_compare_json_format_carries_percentiles_and_paired_count(tmp_path: Path
     assert "upper_percentile" in payload
 
 
+def test_compare_warns_when_observations_are_unpaired(tmp_path: Path) -> None:
+    left = _write_run(
+        tmp_path, "left", _run_result(run_id="run-a", passed_flags=(True, False, True))
+    )
+    right = _write_run(tmp_path, "right", _run_result(run_id="run-b", passed_flags=(True, True)))
+
+    result = runner.invoke(
+        app,
+        ["compare", str(left), str(right), "--bootstrap-samples", "200", "--seed", "13"],
+    )
+    assert result.exit_code == 0, result.stdout
+    assert "warning: unpaired observations" in result.stdout
+    assert "left_only=1" in result.stdout
+    assert "right_only=0" in result.stdout
+
+
+def test_compare_does_not_warn_when_every_observation_pairs(tmp_path: Path) -> None:
+    left = _write_run(tmp_path, "left", _run_result(run_id="run-a"))
+    right = _write_run(tmp_path, "right", _run_result(run_id="run-b"))
+
+    result = runner.invoke(app, ["compare", str(left), str(right), "--bootstrap-samples", "200"])
+    assert result.exit_code == 0, result.stdout
+    assert "unpaired" not in result.stdout
+
+
 def test_compare_incompatible_runs_lists_every_mismatch_and_exits_two(tmp_path: Path) -> None:
     left = _write_run(tmp_path, "left", _run_result(run_id="run-a", dataset_revision="rev-abc"))
     right = _write_run(tmp_path, "right", _run_result(run_id="run-b", dataset_revision="rev-def"))
