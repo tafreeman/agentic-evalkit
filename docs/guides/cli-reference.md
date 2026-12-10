@@ -32,13 +32,14 @@ version.
 | `run` | Execute a manifest and write canonical JSON. |
 | `report` | Regenerate JSONL, Markdown, or HTML from canonical JSON. |
 | `compare` | Compare compatible runs with a paired bootstrap interval. |
-| `integrity` | Audit a finished run for known-fix lookups, test edits, and grader exploits. |
+| `integrity` | Audit a finished run for known-fix lookups, test edits, and grader exploits. Not in the 0.4.1 PyPI release; install from source. |
+| `experiments validate` / `run` / `resume` / `status` / `compare` / `report` | Work with saved multi-arm experiments. Not in the 0.4.1 PyPI release; install from source. See [Experiments](experiments.md). |
 
 ## Global conventions
 
 Commands that display structured data use a Rich table by default. Pass
-`--format json` to `doctor`, `compare`, or a `datasets` command when its help
-lists the option. JSON is written to stdout, which makes these commands useful
+`--format json` to `doctor`, `compare`, `calibrate`, or a `datasets` command
+when its help lists the option. JSON is written to stdout, which makes these commands useful
 in scripts:
 
 ```bash
@@ -54,7 +55,9 @@ unexpected failure and a full traceback is useful.
 Dataset locators use a provider prefix. The built-in forms are:
 
 - `hf:<owner>/<dataset>` for Hugging Face, for example `hf:openai/gsm8k`
-- `local:<path>` for a local JSONL, JSON, YAML, or CSV file
+- `local:<path>` for a local JSONL, JSON, YAML, or CSV file. From the CLI,
+  the file must be inside the current working directory (or a folder below
+  it); paths outside it are refused.
 
 Use `--config` and `--split` on `datasets preview` or `datasets pull` when the
 provider cannot select them automatically.
@@ -214,6 +217,19 @@ Useful options are:
   `agentic-evalkit-runs/`.
 - `--offline` requires the exact dataset resolution and page to be cached.
 - `--debug` exposes a traceback for diagnosis.
+- `--checkpoint-dir <path>` saves each completed attempt so an interrupted
+  run can restart. `--resume` continues from that checkpoint without
+  repeating finished attempts, and `--retry-interrupted` also retries
+  attempts that were cut off. Both need `--checkpoint-dir`. These three
+  options are not in the 0.4.1 PyPI release; install from source to use them.
+
+`run` can only build targets of kind `callable`, `subprocess`, or `http`, and
+only the adapter and grader names it has built in (`gsm8k@1`,
+`swebench-verified@1`, `grounded-citation-tasks@1`; `normalized-exact@1`,
+`judge-reference@1`, `composite-reference@1`, `grounded-citation@1`,
+`swebench-harness@1`). From a source install, a manifest can also use
+`field-map@1` or a local `components:` factory. Anything else needs the
+Python API.
 
 A successful run writes a redacted canonical JSON report named from its run
 ID and prints the path. Environment, code, and target fingerprints are
@@ -283,8 +299,18 @@ produces the same result. `--bootstrap-samples` accepts values from 100 through 
 to 1,000.
 
 The runs must agree on dataset identity and revision, adapter, grader, target,
-and sampling policy. An incompatibility lists every mismatch and exits `2`
-instead of producing a misleading comparison.
+sampling policy, and attempt count. They must also have the same environment
+and code fingerprints, unless you pass `--allow-cross-environment`, which
+waives only those two checks and reports which ones it waived. An
+incompatibility lists every mismatch and exits `2` instead of producing a
+misleading comparison.
+
+`compare` pairs results by sample ID and attempt number and uses only the
+pairs both runs share. Runs with no pairs in common are refused. Runs that
+used a different sample selection (for example `--limit 5` against
+`--limit 10`) are **not** refused: the comparison silently covers only the
+overlap. Check that the printed `paired=` count (or `paired_count` and
+`sample_count` in `--format json`) matches what you expected.
 
 ## Audit a run for integrity
 
@@ -305,7 +331,7 @@ exist is an error. See [Integrity audit](integrity.md).
 | `0` | Success. |
 | `2` | Invalid input, manifest, schema, or run comparison. |
 | `3` | Missing capability, a failing `doctor` check, or a judge that has not earned gating authority. |
-| `4` | Provider, dataset, integrity, rate-limit, or offline-cache error. |
+| `4` | Provider, dataset, dataset-integrity (checksum), rate-limit, or offline-cache error. |
 | `5` | Evaluation or other infrastructure error. |
 | `130` | The user cancelled an interactive run. |
 
