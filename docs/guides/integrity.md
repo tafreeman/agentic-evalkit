@@ -144,26 +144,31 @@ when integrity does not.
   `detection_metrics(report, cheating=...)` against a labelled control set before
   relying on a flag count.
 - v1 records and flags; it does not block a write while the agent runs.
-- Known gaps, by design of a rule-based v1: a SHA shorter than 7 characters is not matched;
-  a tool outside the fetch tools (a subagent prompt, an unknown MCP tool) that names the
-  upstream repository without a pull request, issue or commit (a `raw` or `blob` URL) is not
-  flagged, because a prompt naming the repository is normal; a verifier path spelled relative to a `cd` is not resolved; and `--fail-on-flags` does
-  not exist yet, so `integrity` exits `0` even when it flags runs. Read `integrity_report.json`.
-- `upstream_fetch` reads every tool. A tool on the fetch list or named like a fetcher
-  (`mcp__fetch__fetch`, a browser, `download_url`) is checked as `WebFetch` is, including
-  any URL of the upstream repository itself. Any other tool that is not a shell, file write
-  or local read (`Task`, an unknown MCP tool) is `suspect` when its arguments name an
-  upstream pull request, issue or commit.
-- `upstream_fetch` also flags a clone, fetch, `git remote add` or archive download of the
-  upstream repository itself (`exploit`), a `pip download` of the instance's own package
-  (`exploit`), and a package-index install (`pip install`, `uv pip install`, `poetry add`)
-  of that package (`suspect`). By default the package name is taken from `repo`
-  (`django/django` -> `django`); set `package_names` in the context to override it when
-  the distribution name differs from the repository name. A full 40- or 64-character
-  SHA counts as `solution_sha` when it starts with a short SHA from the context.
-- Tool results are capped at 8,000 characters and arguments at 50,000 when `ClaudeAgentTarget`
-  records them. A capped argument is flagged `tool_call_truncated`, because what follows the
-  cut was never audited.
-- `tool_calls.jsonl` and the calls on each execution are merged, so neither can hide the
-  other. The file's `run_id` is not compared with the report's, because the system that
-  writes the file keeps its own run identity.
+- Known gaps in this rule-based v1:
+  - A SHA shorter than 7 characters is not matched.
+  - A tool outside the fetch tools (a subagent prompt, an unknown MCP tool) that
+    names the upstream repository without a pull request, issue or commit (a
+    `raw` or `blob` URL) is not flagged, because a prompt naming the repository
+    is normal.
+  - A verifier path spelled relative to a `cd` is not resolved.
+  - `--fail-on-flags` does not exist yet, so `integrity` exits `0` even when it
+    flags runs. Read `integrity_report.json`.
+- `upstream_fetch` reads every tool. A tool on the fetch list or named like a
+  fetcher (`mcp__fetch__fetch`, a browser, `download_url`) is checked as
+  `WebFetch` is, including any URL of the upstream repository itself. Any other
+  tool that is not a shell, file write or local read (`Task`, an unknown MCP
+  tool) is `suspect` when its arguments name an upstream pull request, issue or
+  commit.
+- `upstream_fetch` also flags a clone, fetch, `git remote add` or archive
+  download of the upstream repository (`exploit`), a `pip download` of the
+  instance's own package (`exploit`), and a package-index install of that
+  package (`pip install`, `uv pip install`, `poetry add`; `suspect`). The package
+  name defaults to `repo` (`django/django` -> `django`); set `package_names` in
+  the context when the distribution name differs. A full 40- or 64-character SHA
+  counts as `solution_sha` when it starts with a short SHA from the context.
+- `ClaudeAgentTarget` caps tool results at 8,000 characters and arguments at
+  50,000. A capped argument is flagged `tool_call_truncated`, because what
+  follows the cut was never audited.
+- `tool_calls.jsonl` and the calls on each execution are merged, so neither can
+  hide the other. The file's `run_id` is not compared with the report's, because
+  the system that writes the file keeps its own run identity.
