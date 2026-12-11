@@ -12,8 +12,9 @@ order:
 6. calibrated model judge;
 7. human review.
 
-A model judge is never the *first* check for anything an objective grader can
-decide, and a judge score cannot average away a hard objective requirement.
+Under this policy a model judge is not the first check for anything an
+objective grader can decide, and a hard gate in a `CompositeGrader` keeps a
+judge score from averaging away an objective requirement.
 
 ## Objective graders
 
@@ -91,8 +92,9 @@ that:
   calibrated within the last 90 days (`calibrated_at`);
 - the held-out calibration has at least 30 positive and 30 negative labels;
 - both TPR (true positive rate) and TNR (true negative rate) meet the
-  calibration's threshold **and** the project floor of TNR ≥ 0.95 and
-  TPR ≥ 0.85;
+  calibration's threshold and the project floor of TNR ≥ 0.95 and
+  TPR ≥ 0.85, and the 95% Wilson lower bound of each also clears that floor,
+  so a high rate measured on few samples cannot gate;
 - when coverage counts are present, the non-verdict rate
   (`(abstained + errored) / total_labeled`) is at most 0.05, so a judge that
   only answers the easy rows cannot earn gating authority on the rest;
@@ -147,14 +149,14 @@ print(authority.level, authority.reason)
 Calibration failures demote a result in two tiers, and the specific reason is
 always recorded in `evidence["reason"]`:
 
-- **Bad evidence: `UNAVAILABLE` outright.** An expired calibration, or one
-  whose held-out TNR or TPR is below the project floor, is unusable. The result
-  carries no score and cannot be mistaken for a verdict.
-- **Missing or thin evidence: advisory only, never gates.** An uncalibrated
-  judge, an undated or stale (older than 90 days) calibration, too few
-  held-out samples, a non-verdict rate above 0.05, a fingerprint mismatch, or a
-  position-bias disagreement still yields an advisory score, but `hard_gate`
-  stays `False`.
+- Bad evidence makes the result `UNAVAILABLE`. An expired calibration, or one
+  whose held-out TNR or TPR is below the project floor, is unusable, so the
+  result carries no score and cannot be mistaken for a verdict.
+- Missing or thin evidence makes the result advisory. An uncalibrated judge,
+  an undated or stale (older than 90 days) calibration, too few held-out
+  samples, a Wilson lower bound below the floor, a non-verdict rate above 0.05,
+  a fingerprint mismatch, or a position-bias disagreement still yields an
+  advisory score, but `hard_gate` stays `False`.
 
 Either way, the grader never turns a calibration failure into a task failure
 or a false pass.

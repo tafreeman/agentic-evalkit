@@ -1,6 +1,6 @@
 ---
 title: agentic-evalkit
-description: Evaluate agentic systems with reproducible, evidence-first grading — dataset discovery, objective-first grading, and statistical comparison, framework-neutral.
+description: Evaluate agentic systems with reproducible, evidence-first grading, using dataset discovery, objective-first grading and statistical comparison that work with any agent framework.
 hide:
   - toc
 ---
@@ -74,9 +74,9 @@ This resolves the curated GSM8K preset from Hugging Face, runs five samples thro
 
 ## Objective-first, framework-neutral
 
-Many evaluation frameworks tie dataset access, grading, and reporting to a specific agent platform or model SDK. `agentic-evalkit` keeps them separate, and it never uses a model judge for anything an objective grader can decide.
+Many evaluation frameworks tie dataset access, grading, and reporting to a specific agent platform or model SDK. `agentic-evalkit` keeps them separate, and its grading policy puts an objective check ahead of a model judge whenever an objective check can decide the result.
 
-[Prior art & build-vs-buy](prior-art.md){ .link-forward } — how it compares with promptfoo, Inspect, DeepEval, Braintrust, LangSmith, MLflow, and Langfuse, and when to use them instead.
+[Prior art & build-vs-buy](prior-art.md){ .link-forward } compares it with promptfoo, Inspect, DeepEval, Braintrust, LangSmith, MLflow, and Langfuse, and says when to use one of them instead.
 
 <div class="feature-grid" markdown>
 
@@ -94,7 +94,7 @@ Many evaluation frameworks tie dataset access, grading, and reporting to a speci
 
 <div class="feature-card" markdown>
 <h3 class="fc-title">Objective-first grading</h3>
-<p class="fc-body">Graders run in a strict evidence order: benchmark verifier, executable tests, schema validation, normalized comparison, domain metric, calibrated judge, human review. A judge score cannot average away a hard objective requirement.</p>
+<p class="fc-body">Grading follows an evidence order, from strongest to weakest: benchmark verifier, executable tests, schema validation, normalized comparison, domain metric, calibrated judge, human review. In a composite grader, a failed hard gate makes the result <code>FAIL</code>, so a judge score cannot average away an objective requirement.</p>
 [Graders guide](guides/graders.md){ .fc-link }
 </div>
 
@@ -124,7 +124,7 @@ Many evaluation frameworks tie dataset access, grading, and reporting to a speci
 
 ## Standalone by design
 
-`agentic-evalkit` imports no modules from the Agentic Runtime Platform, ExecutionKit, or any other host repository, at build time, runtime, or in its tests. It evaluates those systems, or any other, only through the public `ExecutionTarget` protocol: callable, subprocess, HTTP, or MCP stdio. Legacy evaluation code in a host repository is neither imported nor migrated.
+`agentic-evalkit` imports no modules from the Agentic Runtime Platform, ExecutionKit, or any other host repository, and a contract test in CI scans the package source for imports from those projects. It evaluates those systems, or any other, only through the public `ExecutionTarget` protocol (callable, subprocess, HTTP, MCP stdio, or the Claude Agent SDK). Legacy evaluation code in a host repository is neither imported nor migrated.
 
 [ADR-0001: Standalone boundary](adr/0001-standalone-boundary.md){ .link-forward } · [ADR-0006: Execution target boundary](adr/0006-execution-target-boundary.md){ .link-forward }
 
@@ -139,26 +139,26 @@ Many evaluation frameworks tie dataset access, grading, and reporting to a speci
 <div class="doc-card" markdown>
 <h3 class="dc-title">Guides</h3>
 
-- [Quickstart](guides/quickstart.md) — install to first report, then an HTML report
-- [CLI reference](guides/cli-reference.md) — commands, options, offline behavior, and exit codes
-- [Providers](guides/providers.md) — local formats, Hugging Face auth, the cache, and `--offline` mode
-- [Graders](guides/graders.md) — the evidence order and calibrated-judge requirements
-- [Targets](guides/targets.md) — callable, subprocess-JSONL, HTTP, MCP-stdio, and Claude Agent SDK targets
-- [SWE-bench](guides/swebench.md) — preview and prediction export, and the harness boundary
-- [HTTP agent example](guides/http-agent-example.md) — evaluating a tool-using agent over HTTP
-- [MLflow & Langfuse bridge](guides/mlflow-langfuse-bridge.md) — gate judge authority inside either platform
-- [Experiments](guides/experiments.md) — saved multi-arm experiments (source install; not in the 0.4.1 PyPI release)
-- [Integrity audit](guides/integrity.md) — audit coding runs for known-fix lookups, test edits, and grader exploits (source install)
-- [Benchmark validity](guides/benchmark-validity.md) — decide what a result can claim before you run it
+- [Quickstart](guides/quickstart.md) takes you from install to a first JSON report and then an HTML report
+- [CLI reference](guides/cli-reference.md) lists every command and option, offline behavior, and the exit codes
+- [Providers](guides/providers.md) covers local file formats, Hugging Face authentication, the cache, and `--offline` mode
+- [Graders](guides/graders.md) explains the evidence order and what a model judge needs before it can gate
+- [Targets](guides/targets.md) connects callable, subprocess-JSONL, HTTP, MCP-stdio, and Claude Agent SDK targets
+- [SWE-bench](guides/swebench.md) covers preview, prediction export, and the harness boundary
+- [HTTP agent example](guides/http-agent-example.md) evaluates a tool-using agent over HTTP
+- [MLflow & Langfuse bridge](guides/mlflow-langfuse-bridge.md) gates judge authority inside either platform
+- [Experiments](guides/experiments.md) validates, runs, resumes and compares saved multi-arm experiments (source install only, not in the 0.4.1 PyPI release)
+- [Integrity audit](guides/integrity.md) audits coding runs for known-fix lookups, test edits, and grader exploits (source install only)
+- [Benchmark validity](guides/benchmark-validity.md) helps you decide what a result can claim before you run it
 </div>
 
 <div class="doc-card" markdown>
 <h3 class="dc-title">Reference</h3>
 
-- [Architecture specification](specs/2026-07-02-agentic-evalkit-design.md) — the full design
-- [Prior art & build-vs-buy](prior-art.md) — why this was built instead of adopting an existing framework
-- [Implementation plan](plans/2026-07-02-agentic-evalkit-initial-release.md) — the accepted initial-release plan. Other plans and specifications are repository records and are not published.
-- [ADR index](adr/0001-standalone-boundary.md) — twenty-eight architecture decision records, 0001 through 0028
+- [Architecture specification](specs/2026-07-02-agentic-evalkit-design.md) is the full design
+- [Prior art & build-vs-buy](prior-art.md) explains why I built this instead of adopting an existing framework
+- [Implementation plan](plans/2026-07-02-agentic-evalkit-initial-release.md) is the accepted initial-release plan. Other plans and specifications are repository records and are not published.
+- [ADR index](adr/0001-standalone-boundary.md) holds the twenty-eight architecture decision records, 0001 through 0028
 </div>
 
 </div>
