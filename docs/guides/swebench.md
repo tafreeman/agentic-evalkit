@@ -11,11 +11,12 @@
     [benchmark validity policy](benchmark-validity.md) before selecting tasks.
 
 `princeton-nlp/SWE-bench_Verified` (config `default`, split `test`) is the
-curated `swe-bench-verified` preset: real-world GitHub issue-resolution tasks.
-Without Docker or a code checkout you can discover, preview, project, and
-export official predictions for it. Authoritative resolved/unresolved grading
-needs the optional `swebench` capability: install `agentic-evalkit[swebench]`
-and run a reachable Docker daemon (see below).
+curated `swe-bench-verified` preset, which contains real-world GitHub
+issue-resolution tasks. Without Docker or a code checkout you can discover,
+preview, and project it, and you can export official predictions for it.
+Authoritative resolved or unresolved grading needs the optional `swebench`
+capability, so install `agentic-evalkit[swebench]` and run a reachable Docker
+daemon (see below).
 
 ## What works without extras
 
@@ -64,12 +65,13 @@ Pass your own `model_name_or_path` for a real submission. It defaults to
 
 ## Missing grading capability returns `unavailable`, not a substitute score
 
-SWE-bench "resolved" is a specific, authoritative claim: the official test
-suite, run in an isolated environment against the patched repository, reports
-the designated `FAIL_TO_PASS` tests now passing and the `PASS_TO_PASS` tests
-still passing. No similarity scoring, LLM judging, or heuristic patch
-inspection can honestly make that claim. The design says: *"Generic rubric or
-similarity scoring must never be labeled `SWE-bench resolved`."*
+SWE-bench "resolved" is a specific, authoritative claim. It means that the
+official test suite, run in an isolated environment against the patched
+repository, reports that the designated `FAIL_TO_PASS` tests now pass and that
+the `PASS_TO_PASS` tests still pass. No similarity scoring, LLM judging, or
+heuristic patch inspection can honestly make that claim. The design says:
+*"Generic rubric or similarity scoring must never be labeled
+`SWE-bench resolved`."*
 
 So the harness boundary is explicit and typed wherever a capability may be
 missing. `UnavailableHarnessExecutor` (`agentic_evalkit.benchmarks.harness`) is
