@@ -22,9 +22,10 @@ A CLI manifest can build only `callable`, `subprocess`, and `http` targets.
 
 ## `CallableTarget`
 
-Wraps an in-process Python callable, sync or async. Sync callables run through
-`asyncio.to_thread` so they never block the event loop, and both kinds are
-wrapped with `asyncio.timeout`.
+`CallableTarget` wraps an in-process Python callable, either synchronous or
+asynchronous. Synchronous callables execute through `asyncio.to_thread` so that
+they never block the event loop, and both kinds are bounded by
+`asyncio.timeout`.
 
 ```python
 from agentic_evalkit.targets.callable import CallableTarget
@@ -49,9 +50,10 @@ does not move.
 
 ## `SubprocessTarget`
 
-Speaks JSONL over standard input/output. It sends one compact UTF-8 JSON line
-to the process and closes standard input. The process should read one line, do
-its work, and write one JSON response line:
+`SubprocessTarget` communicates using JSONL over standard input and output. It
+sends one compact UTF-8 JSON line to the process and then closes standard input,
+so the process should read one line, do its work, and write one JSON
+response line:
 
 ```python
 # echo_target.py — a minimal example target
@@ -85,8 +87,9 @@ there.
 
 ## `HttpTarget`
 
-Invokes a remote HTTP endpoint with a versioned JSON request/response mapping,
-an authentication hook, a retry policy, and trace correlation.
+`HttpTarget` invokes a remote HTTP endpoint using a versioned JSON
+request/response mapping, an authentication hook, a retry policy, and trace
+correlation.
 
 ```python
 import httpx
@@ -131,8 +134,9 @@ For a full worked example, see the [HTTP agent example](http-agent-example.md).
 
 ## `McpTarget`
 
-Speaks MCP: newline-delimited JSON-RPC 2.0 over a spawned server's standard
-input/output. Every `execute()` spawns a fresh server process, performs the
+`McpTarget` implements MCP (the Model Context Protocol), which exchanges
+newline-delimited JSON-RPC 2.0 messages over a spawned server's standard input
+and output. Every `execute()` spawns a fresh server process, performs the
 `initialize` handshake, sends `notifications/initialized`, makes exactly one
 `tools/call`, and tears the process down. No server outlives a sample, so no
 state leaks between samples and runs are reproducible and parallel-safe.
