@@ -1,21 +1,29 @@
 # Targets
 
-`ExecutionTarget` is the only boundary through which `agentic-evalkit`
-invokes a system under test. Every adapter converts its raw outcome into a
+`ExecutionTarget` is the only boundary through which `agentic-evalkit` invokes
+a system under test. Every adapter converts its raw outcome into a
 `NormalizedExecutionResult` with an `ExecutionStatus`
-(`completed`/`failed`/`timeout`/`cancelled`/`error`) before returning, so
-graders never see target-specific response shapes and no target-specific
-type ever leaks into a public model. The initial release shipped exactly
-three adapters;
-[ADR-0021](../adr/0021-mcp-stdio-execution-target.md) added a fourth,
-`McpTarget`, and
-[ADR-0025](../adr/0025-claude-subscription-execution-target.md) a fifth,
-`ClaudeAgentTarget`.
+(`completed`/`failed`/`timeout`/`cancelled`/`error`). Graders never see
+target-specific response shapes, and no target-specific type leaks into a
+public model.
+
+## Choosing a target
+
+| Situation | Target |
+|---|---|
+| Your system is already importable Python | `CallableTarget` |
+| Your system runs as a separate process or language, or you want strict process isolation | `SubprocessTarget` |
+| Your system is a deployed HTTP service (an agent API, a hosted endpoint) | `HttpTarget` |
+| Your system is a tool behind an MCP stdio server | `McpTarget` ([ADR-0021](../adr/0021-mcp-stdio-execution-target.md)) |
+| You are grading Claude itself and hold a Claude subscription rather than an API key | `ClaudeAgentTarget` ([ADR-0025](../adr/0025-claude-subscription-execution-target.md)) |
+
+A CLI manifest can build only `callable`, `subprocess`, and `http` targets.
+`McpTarget` and `ClaudeAgentTarget` are constructed in Python.
 
 ## `CallableTarget`
 
-Wraps an in-process Python callable — sync or async. Sync callables run
-through `asyncio.to_thread` so they never block the event loop; both are
+Wraps an in-process Python callable, sync or async. Sync callables run through
+`asyncio.to_thread` so they never block the event loop, and both kinds are
 wrapped with `asyncio.timeout`.
 
 ```python
@@ -36,15 +44,14 @@ target:
 ```
 
 The target's fingerprint is `callable:{name}:{hash}`, derived from the
-callable's module and qualified name — stable across runs as long as the
-callable itself does not move.
+callable's module and qualified name. It stays stable as long as the callable
+does not move.
 
 ## `SubprocessTarget`
 
-Speaks structured JSONL over standard input/output: one compact UTF-8 JSON
-line sent to the process, standard input closed immediately after. The
-process should read one line, do its work, and write one JSON response
-line back:
+Speaks JSONL over standard input/output. It sends one compact UTF-8 JSON line
+to the process and closes standard input. The process should read one line, do
+its work, and write one JSON response line:
 
 ```python
 # echo_target.py — a minimal example target
@@ -68,22 +75,18 @@ target:
   argv: ["python", "echo_target.py"]
 ```
 
-Responses are read with `StreamReader.readline()`, so partial writes are
-reassembled into complete lines on every platform, and both `\r` and `\n`
-line terminators are stripped — a target written on Linux and a target
-written on Windows parse identically. Standard output and standard error
-are both byte-bounded; standard error is drained concurrently with the
-standard-output read, so a process that writes a lot to stderr cannot
-deadlock the pipe. On timeout, the process is killed and awaited so no
-orphan process remains. The command executable's basename and configured
-protocol version are recorded on the result; the full command line and any
-environment values are not, since a deployment may pass secrets as
-arguments or environment variables.
+Both `\r` and `\n` line terminators are stripped, so Linux and Windows targets
+parse the same way. Standard output and standard error are byte-bounded, and
+standard error is drained concurrently so a chatty process cannot deadlock the
+pipe. On timeout the process is killed and awaited, so no orphan remains. The
+result records the executable's basename and the protocol version, not the full
+command line or environment values, because a deployment may pass secrets
+there.
 
 ## `HttpTarget`
 
-Invokes a remote HTTP endpoint with a versioned JSON request/response
-mapping, an authentication hook, retry policy, and trace correlation.
+Invokes a remote HTTP endpoint with a versioned JSON request/response mapping,
+an authentication hook, a retry policy, and trace correlation.
 
 ```python
 import httpx
@@ -107,39 +110,32 @@ target:
   credential_hook: MY_AGENT_TOKEN   # read from this environment variable at run time
 ```
 
-The manifest file itself never carries a literal credential — only the
-*name* of an environment variable (or, in Python, a header-provider
-callback) that supplies it at run time. This keeps secrets out of manifest
-files, run artifacts, and version control.
+The manifest never carries a literal credential, only the *name* of an
+environment variable (or, in Python, a header-provider callback). That keeps
+secrets out of manifests, run artifacts, and version control.
 
-**Request shape.** `HttpTarget` POSTs a JSON body containing
-`schema_version`, `sample_id`, `input`, `attempt`, and `trace_id`.
+- **Request.** `HttpTarget` POSTs a JSON body with `schema_version`,
+  `sample_id`, `input`, `attempt`, and `trace_id`.
+- **Response.** The endpoint must return a JSON object with a matching
+  `sample_id` and, on success, an `output` object. A mismatched `sample_id` is
+  an error.
+- **Retries.** Only connection failures and HTTP 429/502/503/504 are retried,
+  with bounded exponential backoff that honors a server `Retry-After` header.
+  Validation errors and other 4xx responses are never retried.
+- **Timeouts.** An expired deadline maps to `ExecutionStatus.TIMEOUT`, distinct
+  from a connection or application error.
+- **Redaction.** `Authorization` and `Proxy-Authorization` headers are replaced
+  with `***redacted***` in every recorded evidence field.
 
-**Response shape.** The endpoint must respond with a JSON object containing
-a matching `sample_id` and, on success, an `output` object. A mismatched
-`sample_id` is treated as an error, not silently accepted.
-
-**Retries.** Only connection failures and HTTP 429/502/503/504 are
-retried, with bounded exponential backoff honoring a server `Retry-After`
-header when present. Validation errors and other 4xx responses are never
-retried — retrying a malformed request would not fix it.
-
-**Timeouts.** A deadline that expires while waiting for a response maps to
-`ExecutionStatus.TIMEOUT`, distinct from a connection or application error.
-
-**Redaction.** `Authorization` and `Proxy-Authorization` headers are
-redacted (replaced with `***redacted***`) from every recorded evidence
-field — request headers stored in run artifacts or reports never contain
-your credentials.
+For a full worked example, see the [HTTP agent example](http-agent-example.md).
 
 ## `McpTarget`
 
-Speaks MCP — newline-delimited JSON-RPC 2.0 over a spawned server's
-standard input/output. Every `execute()` spawns a fresh server process,
-performs the `initialize` handshake, sends `notifications/initialized`,
-makes exactly one `tools/call`, and tears the process down. No server
-process ever outlives a single sample, so no state can leak between
-samples and runs stay reproducible and parallel-safe by construction.
+Speaks MCP: newline-delimited JSON-RPC 2.0 over a spawned server's standard
+input/output. Every `execute()` spawns a fresh server process, performs the
+`initialize` handshake, sends `notifications/initialized`, makes exactly one
+`tools/call`, and tears the process down. No server outlives a sample, so no
+state leaks between samples and runs are reproducible and parallel-safe.
 
 ```python
 from agentic_evalkit.targets.mcp import McpTarget
@@ -150,59 +146,42 @@ target = McpTarget(
 )
 ```
 
-Each sample's `input` names the call:
-`{"tool": "search", "arguments": {...}}`. When the target pins
-`tool_name`, the sample supplies only `{"arguments": {...}}` — a sample
-naming its own tool is rejected, so a sample can never claim one tool
-while the target silently calls another. Unknown input keys are rejected
-outright rather than ignored.
+Each sample's `input` names the call: `{"tool": "search", "arguments": {...}}`.
+If the target pins `tool_name`, the sample supplies only
+`{"arguments": {...}}`, and a sample that names its own tool is rejected.
+Unknown input keys are rejected, not ignored.
 
-**Status mapping.** A tool result carrying `isError: true` means the
-system under test ran and reported its own failure — `FAILED`, kept
-separate from plumbing problems. A JSON-RPC error or any transport
-breakdown (server exit, broken pipe, malformed frame, oversized line)
-maps to `ERROR`; an expired deadline maps to `TIMEOUT`.
+- **Status mapping.** A tool result with `isError: true` means the system under
+  test ran and reported its own failure, so it maps to `FAILED`. A JSON-RPC
+  error or transport breakdown (server exit, broken pipe, malformed frame,
+  oversized line) maps to `ERROR`. An expired deadline maps to `TIMEOUT`.
+- **Server-initiated traffic.** Notifications are ignored, a `ping` gets an
+  empty result, and any other server request gets a JSON-RPC method-not-found
+  error, matching the empty capabilities the client advertised.
+- **Protocol version.** The client proposes revision 2025-11-25, the newest
+  revision that still uses the `initialize` handshake, and accepts whatever
+  revision string the server echoes. Revision 2026-07-28 removed the handshake
+  (each request carries its own version in `_meta`, and servers expose a
+  `server/discover` RPC), so naming it inside an `initialize` frame would
+  advertise a revision in which that frame does not exist. **A server that
+  implements only 2026-07-28 cannot be evaluated through this target.** The
+  attempt fails through the normal error taxonomy (a JSON-RPC error, or
+  `ServerExited`), not silently. Servers that support both eras work, because
+  they still answer `initialize`.
 
-**Server-initiated traffic.** Notifications are ignored; a server `ping`
-is answered with an empty result; any other server-initiated request
-receives a JSON-RPC method-not-found error, matching the empty
-capabilities the client advertised. Version negotiation is deliberately
-tolerant: the client proposes revision 2025-11-25 and accepts whatever
-revision string the server echoes.
+Stdout and stderr bounds, the concurrent stderr drain, teardown, and the
+hashed fingerprint (argument and environment values are never recorded in the
+clear) match `SubprocessTarget`.
 
-**Protocol era.** 2025-11-25 is the newest MCP revision built on the
-`initialize` handshake, and everything it added is optional or gated
-behind client capabilities this client never advertises — so proposing
-it claims nothing untrue. The client stops there on purpose. Revision
-2026-07-28 removed the handshake outright: there is no `initialize`,
-each request carries its own version in `_meta`, and servers expose a
-`server/discover` RPC instead. Naming that revision inside an
-`initialize` frame would advertise a revision in which that frame does
-not exist. The practical limit: a server implementing *only* 2026-07-28
-cannot be evaluated through this target, and the attempt fails through
-the normal taxonomy (a JSON-RPC error, or `ServerExited`) rather than
-silently. Servers that support both eras work today, because they still
-answer `initialize`.
-
-**Boundary hardening.** The same byte bounds on stdout and stderr, the
-same concurrent stderr drain, the same kill-then-collect teardown, and
-the same hashed fingerprint (never recording argument or environment
-values in the clear) as `SubprocessTarget`.
-
-`McpTarget` is constructed in code and handed to the runner, like
-`CallableTarget` — manifest/CLI wiring is deliberately deferred
+Manifest/CLI wiring for `McpTarget` is deliberately deferred
 ([ADR-0021](../adr/0021-mcp-stdio-execution-target.md)).
 
 ## `ClaudeAgentTarget`
 
-`ClaudeAgentTarget` grades Claude itself. Unlike every other adapter it
-does not reach a system you already stood up: it drives the Claude Agent
-SDK, which runs a locally installed Claude Code CLI and therefore
-authenticates with your **Claude subscription sign-in** rather than an API
-key. That makes "grade Claude on this dataset" expressible for an operator
-who pays for a subscription instead of API credits.
-
-It needs the `claude` extra plus a one-time sign-in:
+`ClaudeAgentTarget` grades Claude itself. It drives the Claude Agent SDK, which
+runs a locally installed Claude Code CLI, so it authenticates with your
+**Claude subscription sign-in** rather than an API key. It needs the `claude`
+extra and a one-time sign-in:
 
 ```bash
 pip install 'agentic-evalkit[claude]'
@@ -222,55 +201,35 @@ target = ClaudeAgentTarget(
 )
 ```
 
-Tools are **off by default**: the harness is invoked with an empty tool set
-and an empty allow-list, so grading an answer cannot touch the filesystem,
-a shell, or the network. Pass `allowed_tools=[...]` only when you are
-deliberately evaluating agentic behaviour rather than an answer.
-
-If the process running the evaluation has `ANTHROPIC_API_KEY` set, the target
-blanks it (and `ANTHROPIC_AUTH_TOKEN`) in the CLI subprocess. The SDK spawns the
-CLI with `{**os.environ, **options.env}`, so an inherited key would make the CLI
-authenticate against — and bill — an API account while the run reported itself
-as a subscription result. Pass `env={"ANTHROPIC_API_KEY": "..."}` to evaluate
-against an API key deliberately.
-
-Results carry the full harness telemetry — `input_tokens`, `output_tokens`,
-`cost_usd`, `latency_ms`, `model_name`, and the session id as a
-`trace_refs` entry — and `environment_metadata` records
-`auth: claude-subscription`, so a reader of the evidence can tell which
-credential class produced a number. Credentials themselves are resolved
-entirely by the CLI; this package never reads, stores, or forwards them.
-
-An exhausted subscription rate-limit window produces an `ERROR` result, not
-an empty answer, so a spent usage window is never graded as a wrong one
-([ADR-0008](../adr/0008-statistical-comparability.md)).
+- **Tools are off by default.** The harness runs with an empty tool set and an
+  empty allow-list, so grading an answer cannot touch the filesystem, a shell,
+  or the network. Pass `allowed_tools=[...]` only when you are deliberately
+  evaluating agentic behavior rather than an answer.
+- **API keys are blanked.** If the evaluating process has `ANTHROPIC_API_KEY`
+  set, the target blanks it (and `ANTHROPIC_AUTH_TOKEN`) in the CLI subprocess.
+  Otherwise the SDK would pass the inherited key to the CLI, which would
+  authenticate against and bill an API account while the run reported itself as
+  a subscription result. Pass `env={"ANTHROPIC_API_KEY": "..."}` to evaluate
+  against an API key on purpose.
+- **Telemetry.** Results carry `input_tokens`, `output_tokens`, `cost_usd`,
+  `latency_ms`, `model_name`, and the session id as a `trace_refs` entry.
+  `environment_metadata` records `auth: claude-subscription`. The CLI resolves
+  credentials; this package never reads, stores, or forwards them.
+- **Rate limits.** An exhausted subscription rate-limit window produces an
+  `ERROR` result, not an empty answer, so a spent usage window is never graded
+  as a wrong one ([ADR-0008](../adr/0008-statistical-comparability.md)).
 
 !!! warning "Weaker reproducibility than an API-key target"
 
     The Agent SDK exposes no sampling temperature and no seed, so a run
-    cannot be pinned to a fixed sampling configuration and repeat runs vary
+    cannot be pinned to a fixed sampling configuration, and repeat runs vary
     by the model's own nondeterminism. Use multiple attempts and report the
     spread rather than treating one run as definitive. The
-    `target_fingerprint` covers every setting that changes what the model
-    is asked to do — model id, system prompt, effort, tool allow-list, turn
-    ceiling — but it cannot detect a silent server-side model revision
-    under a stable model id.
-
-## Choosing a target
-
-| Situation | Target |
-|---|---|
-| Your system is already importable Python | `CallableTarget` |
-| Your system runs as a separate process/language, or you want strict process isolation | `SubprocessTarget` |
-| Your system is a deployed HTTP service (an agent API, a hosted endpoint) | `HttpTarget` |
-| Your system is a tool behind an MCP stdio server | `McpTarget` |
-| You are grading Claude itself and hold a Claude subscription rather than an API key | `ClaudeAgentTarget` |
-
-For a complete worked example wiring an `HttpTarget` to a real agent
-endpoint with request/response mapping, authentication, timeout, and an
-objective schema grader, see
-[the HTTP agent example](http-agent-example.md).
+    `target_fingerprint` covers every setting that changes what the model is
+    asked to do (model id, system prompt, effort, tool allow-list, turn
+    ceiling), but it cannot detect a silent server-side model revision under a
+    stable model id.
 
 See [ADR-0006](../adr/0006-execution-target-boundary.md) for the full
-target-boundary design, including the Windows-specific subprocess
-cancellation behavior it documents.
+target-boundary design, including the Windows-specific subprocess cancellation
+behavior.
