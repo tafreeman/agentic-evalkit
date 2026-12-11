@@ -1,14 +1,10 @@
 # Prior art & build-vs-buy
 
 This page answers "why not use promptfoo, Inspect, DeepEval, or another
-existing framework?" Each framework claim was checked against its primary
-documentation on **2026-07-11**. MLflow and Langfuse were checked on
-**2026-08-04**. "Not documented" below is a documentation-review finding on
-that date, not an audit of the project's source.
-
-The original design ([design §3](specs/2026-07-02-agentic-evalkit-design.md#3-approaches-considered))
-compared only *build* options and never listed adopting an existing framework.
-This page answers that question after the fact.
+existing framework?" Each framework claim was checked against that framework's
+primary documentation on 2026-07-11, and MLflow and Langfuse were checked on
+2026-08-04. "Not documented" below is a finding from that documentation review on
+those dates, not an audit of each project's source code.
 
 ## The landscape
 
@@ -19,17 +15,17 @@ This page answers that question after the fact.
 | [DeepEval](https://github.com/confident-ai/deepeval) | Open-source (Apache-2.0) pytest-style LLM evaluation framework | Broad metric library: G-Eval, RAG metrics (faithfulness, contextual precision/recall), agentic metrics (task completion, tool correctness), multi-turn metrics; pytest + framework integrations |
 | [Braintrust](https://www.braintrust.dev/docs/start) | Hosted AI observability platform with an eval framework | Playground + experiments UI, production logging/monitoring; account-based hosted service |
 | [LangSmith](https://docs.langchain.com/langsmith/evaluation) | LangChain's dataset/experiment evaluation product | Datasets from production traces, human/code/LLM-judge/pairwise evaluators, experiment comparison; cloud, hybrid, or self-hosted platform |
-| [MLflow](https://mlflow.org/docs/latest/genai/) | Apache-2.0 ML/GenAI lifecycle platform, self-hostable | Tracking server and UI, experiment/model/prompt registries, 60+ framework integrations, and **judge alignment**: a SIMBA optimizer over ≥10 human-labeled traces that raises judge–human agreement |
+| [MLflow](https://mlflow.org/docs/latest/genai/) | Apache-2.0 ML/GenAI lifecycle platform, self-hostable | Tracking server and UI, experiment/model/prompt registries, 60+ framework integrations, and judge alignment, a SIMBA optimizer over ≥10 human-labeled traces that raises judge–human agreement |
 | [Langfuse](https://langfuse.com/docs) | Self-hostable LLM observability and evaluation platform | OpenTelemetry-based tracing, datasets and dataset runs, scores attached to traces |
 
 The original positioning statement also named Harbor, LightEval, and
-[OpenAI Evals](https://github.com/openai/evals). OpenAI Evals is being wound
-down, per the cookbook note above.
+[OpenAI Evals](https://github.com/openai/evals), which OpenAI is winding down
+according to the cookbook note in the promptfoo row above.
 
 ### MLflow is the closest rival
 
-MLflow's judge **alignment** and this package's judge **gating** are often
-conflated, but they are different controls:
+MLflow's judge alignment and this package's judge gating are often conflated,
+but they are different controls:
 
 - Alignment takes a judge that disagrees with humans and makes it agree more.
 - Gating takes a judge with no proof of agreement and revokes its authority:
@@ -42,16 +38,16 @@ than using either. That is why the response to MLflow is a bridge
 
 ## What none of them do
 
-These frameworks solve the eval **workflow** problem well. This package targets
-the eval **validity** problem: being *structurally hard to overclaim a result*.
-None of the frameworks above documents the five controls below as a core
-concept. All five ship in the current PyPI release (0.4.1); the
+These frameworks solve the evaluation workflow problem well, while this package
+targets evaluation validity, which means making a result hard to overclaim by
+construction. None of the frameworks above documents the five controls below as
+a core concept. All five ship in the current PyPI release (0.4.1), and the
 [CHANGELOG](https://github.com/tafreeman/agentic-evalkit/blob/main/CHANGELOG.md)
-shows when each landed.
+shows when each one landed.
 
 | Validity control | Here | promptfoo / Inspect / DeepEval / Braintrust / LangSmith | MLflow / Langfuse |
 |---|---|---|---|
-| Model judges gated by calibration evidence (TNR/TPR floors, held-out human labels, position-bias probe, expiry; uncalibrated judges can never hard-gate) | [ADR-0007](adr/0007-objective-first-grading.md) | Model-graded assertions/judges are available everywhere, uncalibrated | Judge **alignment** (MLflow SIMBA optimizer) raises judge–human agreement, but no control withholds an uncalibrated judge's authority |
+| Model judges gated by calibration evidence (TNR/TPR floors, held-out human labels, position-bias probe, expiry; an uncalibrated judge cannot hard-gate) | [ADR-0007](adr/0007-objective-first-grading.md) | Model-graded assertions/judges are available everywhere, uncalibrated | Judge alignment (MLflow SIMBA optimizer) raises judge–human agreement, but no control withholds an uncalibrated judge's authority |
 | Run comparison refused on provenance mismatch (dataset revision, adapter, grader, target, sampling, environment/code fingerprints) instead of producing a misleading delta | [ADR-0008](adr/0008-statistical-comparability.md), [ADR-0015](adr/0015-environment-and-code-fingerprints-gate-comparability.md) | Side-by-side comparison without comparability gating | Runs and experiments are compared side by side; no documented refusal on provenance mismatch |
 | Operational failure is never a task failure (error/timeout/unavailable are separate outcome categories, never folded into fail rates) | [ADR-0005](adr/0005-benchmark-adapters-and-harnesses.md), [ADR-0008](adr/0008-statistical-comparability.md) | Not documented | Not documented |
 | Authoritative-verifier boundary: a missing benchmark harness returns typed `unavailable`, never a substitute score; only a real harness verdict may claim "resolved" | [ADR-0005](adr/0005-benchmark-adapters-and-harnesses.md), [ADR-0014](adr/0014-swebench-docker-harness-executor.md) | Not documented | Not documented |
@@ -63,30 +59,31 @@ intervals for repeated attempts instead of pooling them as independent trials
 
 ## When to use one of them instead
 
-- **Prompt-level CI assertions, model shootouts, red-teaming:** use
-  **promptfoo**. That lane is not this package's lane.
-- **Frontier-style agent evaluations with heavy sandboxing**, or an ecosystem
-  standard backed by a safety institute: use **Inspect**. It is the closest
+- For prompt-level CI assertions, model shootouts, and red-teaming, use
+  promptfoo. That lane is not this package's lane.
+- For frontier-style agent evaluations with heavy sandboxing, or an ecosystem
+  standard backed by a safety institute, use Inspect. It is the closest
   overlap.
-- **A large off-the-shelf RAG/agent metric library in pytest:** use
-  **DeepEval**.
-- **Hosted observability with evals attached to production traces:** use
-  **Braintrust** or **LangSmith**, and accept the platform coupling.
+- For a large off-the-shelf RAG and agent metric library in pytest, use
+  DeepEval.
+- For hosted observability with evals attached to production traces, use
+  Braintrust or LangSmith, and accept the platform coupling.
 
 You can also run promptfoo for prompt CI alongside this package for
-benchmark-grade claims. The lanes are complementary.
+benchmark-grade claims, because the two lanes complement each other.
 
 ## Why this package was built
 
-1. **The validity controls do not exist elsewhere** (see the table above), and
-   they are the point. A harness that makes grading defects structurally hard
+1. None of the surveyed frameworks documented the validity controls in the
+   table above as a core concept on the review dates, and those controls are
+   the point. A harness that makes grading defects structurally hard
    to commit is a different product than a harness that runs assertions.
-2. **The standalone boundary is a requirement**
+2. The standalone boundary is a requirement
    ([ADR-0001](adr/0001-standalone-boundary.md)). Host systems are evaluated
    only through the neutral `ExecutionTarget` protocol, with typed frozen
    contracts on every wire. None of the surveyed tools offered that
    contract-first shape without adopting their runtime or platform.
-3. **It coexists with the others.** This package deliberately does not compete
+3. It coexists with the others. This package deliberately does not compete
    in the prompt-assertion and red-teaming lane.
 
 ## When this decision should be revisited
@@ -96,8 +93,8 @@ benchmark-grade claims. The lanes are complementary.
   as built-in features.
 - This package's maintenance cost starts crowding out the validity work that
   justifies it.
-- **MLflow ships calibration gating natively:** any control that withholds a
-  judge's authority when its calibration evidence is missing, expired, or below
+- MLflow ships calibration gating natively, meaning any control that withholds
+  a judge's authority when its calibration evidence is missing, expired, or below
   a floor, as opposed to the alignment optimizer it ships today. This is the
   sharpest trigger. It would remove the differentiator in the table above and
   the argument for `agentic_evalkit.integrations.mlflow`

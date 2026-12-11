@@ -13,11 +13,11 @@ directories. From the CLI the only allowed root is the current working
 directory, so the file must be inside it or in a folder below it. Saved
 experiments also allow the folder that holds the experiment file.
 
-- **JSON**: a top-level list of objects, or an object containing a `records`
+- JSON: a top-level list of objects, or an object containing a `records`
   list.
-- **JSONL**: one JSON object per nonblank line.
-- **CSV**: parsed with `csv.DictReader` (header row required).
-- **YAML**: a list of objects, parsed with `yaml.safe_load`.
+- JSONL: one JSON object per nonblank line.
+- CSV: parsed with `csv.DictReader` (header row required).
+- YAML: a list of objects, parsed with `yaml.safe_load`.
 
 Every row is validated as a JSON object and gets a zero-based string row ID and
 a canonical-JSON SHA-256 digest, so the same logical row has the same digest in
@@ -68,9 +68,10 @@ metadata = ContaminationMetadata(
 )
 ```
 
-- `held_out=True` records that the dataset was never published, so it cannot be
-  in any model's pretraining corpus. This is not the judge-calibration
-  held-out corpus; see the field's docstring.
+- `held_out=True` records your statement that the dataset was never published,
+  so it should not be in any model's pretraining corpus. Nothing checks or
+  enforces the flag; it is record-keeping for whoever reads the report. This is
+  not the judge-calibration held-out corpus; see the field's docstring.
 - Embed each `canary_ids` token in your task content, then check model outputs
   with `agentic_evalkit.graders.find_canary_leaks` and `canary_leak_evidence`.
   A canary echoed back is a memorization or leakage tripwire. Matching is
@@ -82,9 +83,9 @@ The `huggingface` provider combines `huggingface_hub.HfApi` (search and
 immutable revision metadata) with the Hugging Face Dataset Viewer HTTP API
 (validity, splits, schema, rows, pagination, size, statistics, and Parquet
 metadata). It never imports `datasets` or `pyarrow` and never sets
-`trust_remote_code=True`. A dataset that needs remote code to load raises a
-typed `UnsafeCodeRequired` error instead of running uploaded code on your
-machine.
+`trust_remote_code=True`, so it reads rows only through those HTTP APIs and
+never runs code that a dataset ships. A dataset the Dataset Viewer cannot serve
+fails resolution with a typed error such as `DatasetProviderUnavailable`.
 
 Public datasets need no authentication:
 
@@ -140,9 +141,9 @@ The cache lives in the platform user-cache directory by default
 
 ### Parallel and multi-process runs
 
-When several processes or CI workers run at once, give **each worker its own
-cache directory** with a distinct `AGENTIC_EVALKIT_CACHE_DIR`. Separate
-directories never contend on an entry:
+When several processes or CI workers run at once, give each worker its own
+cache directory with a distinct `AGENTIC_EVALKIT_CACHE_DIR`, so no two workers
+ever write the same entry:
 
 ```bash
 # Worker 1
@@ -151,12 +152,12 @@ AGENTIC_EVALKIT_CACHE_DIR=/cache/worker-1 agentic-evalkit run eval.yaml --yes
 AGENTIC_EVALKIT_CACHE_DIR=/cache/worker-2 agentic-evalkit run eval.yaml --yes
 ```
 
-Sharing one cache root across parallel workers is **not recommended**. It stays
+Sharing one cache root across parallel workers is not recommended. It stays
 correct, because every read verifies checksum, byte count, and key identity, so
 a racing write fails closed with a typed `DatasetIntegrityError` and never
 yields silently corrupt data. But:
 
-- The per-key write lock serializes writers **within one process only**. Across
+- The per-key write lock serializes writers within one process only. Across
   processes there is no lock, and correctness rests on checksum-on-read.
 - `Path.replace()` atomicity is not guaranteed on every Windows filesystem.
 - Write contention causes transient re-downloads and integrity retries.
