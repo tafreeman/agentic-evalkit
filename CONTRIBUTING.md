@@ -25,15 +25,15 @@ uv run ruff format --check .
 uv run mypy
 ```
 
-- Tests marked `live` call real external services. They live in `tests/live/`
-  and are excluded from default and CI runs.
-- Tests marked `integration` exercise component boundaries (providers,
-  targets, the pipeline) without network calls. Default CLI integration tests
-  inject canned providers and fail at once if they build the real provider
-  catalog.
+- Tests marked `live` call real external services, so they are kept in
+  `tests/live/` and are excluded from the default and CI runs.
+- Tests marked `integration` exercise the boundaries between components
+  (providers, targets, the pipeline) without making network calls. The default
+  CLI integration tests inject canned providers, and they fail immediately if
+  they build the real provider catalog.
 - `tests/contract/test_live_test_boundary.py` enforces the `live` boundary.
 - Coverage must stay at or above 80% (`tool.coverage.report.fail_under` in
-  `pyproject.toml`). New code needs unit, integration, or contract tests.
+  `pyproject.toml`), so new code needs unit, integration, or contract tests.
 
 ## Code style
 
@@ -44,10 +44,9 @@ uv run mypy
 ## Dependency boundary
 
 This package must never import ARP, `agentic-tools`, or ExecutionKit modules
-([ADR-0001](docs/adr/0001-standalone-boundary.md)). Integrations with those
-systems go through the public `ExecutionTarget` protocol.
-
-Two contract tests enforce this:
+([ADR-0001](docs/adr/0001-standalone-boundary.md)), so any integration with
+those systems goes through the public `ExecutionTarget` protocol. Two contract
+tests enforce this dependency boundary:
 
 - `tests/contract/test_dependency_boundary.py` scans `src/agentic_evalkit`
   with a static AST check.
@@ -57,18 +56,18 @@ Two contract tests enforce this:
 
 ## Documentation
 
-Docs live under `docs/` and build with
-[MkDocs Material](https://squidfunk.github.io/mkdocs-material/) in strict
-mode. A build with warnings fails.
+The documentation lives under `docs/` and is built with
+[MkDocs Material](https://squidfunk.github.io/mkdocs-material/) in strict mode.
+A build with warnings fails.
 
 ```bash
 uv run mkdocs build --strict
 uv run mkdocs serve   # live-reloading preview
 ```
 
-`mkdocs.yml` leaves most plans, specs, and `docs/release/` out of the
-published site (`exclude_docs`). The design, the initial-release plan, the
-ADRs, and the guides are published.
+The `exclude_docs` setting in `mkdocs.yml` leaves most plans, specifications,
+and `docs/release/` out of the published site, but the design, the
+initial-release plan, the ADRs, and the guides are all published.
 
 ## Release gates
 
@@ -81,12 +80,12 @@ uv run pytest tests/integration/test_clean_wheel.py -v   # slow: builds a wheel 
 uv run pytest tests/live -m live -v                      # needs network access
 ```
 
-The clean-wheel test installs only the built wheel into a temporary
-environment outside the repository and checks that the CLI and imports work
-with no host repository on `sys.path`.
+The clean-wheel test installs only the built wheel into a temporary environment
+outside the repository. It then checks that the CLI and the package imports
+work when no host repository is present on `sys.path`.
 
-- The offline gates also run on demand through the manually triggered
-  `.github/workflows/release-gates.yml`, or locally with
+- You can also run the offline gates on demand, either through the manually
+  triggered `.github/workflows/release-gates.yml` workflow or locally with
   `.claude/skills/release-gate/scripts/run-gates.sh`.
 - The live Hugging Face gate runs weekly and on demand through
   `.github/workflows/live-provider.yml`. A transient outage there is a known
@@ -99,8 +98,9 @@ with no host repository on `sys.path`.
 3. Run the checks above.
 4. Open a pull request that describes the change and the tests that cover it.
 
-AI coding agents should read [AGENTS.md](AGENTS.md). The ADRs under
-`docs/adr/` govern design decisions.
+If you are an AI coding agent, read [AGENTS.md](AGENTS.md).
+The ADRs (architecture decision records) under `docs/adr/` govern design
+decisions.
 
 ## Reporting security issues
 

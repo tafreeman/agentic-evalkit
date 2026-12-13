@@ -43,24 +43,25 @@ gated = calibration_gate(judge, calibration=my_calibration_artifact)
 mlflow.genai.evaluate(data=eval_dataset, scorers=[gated])
 ```
 
-What `gated` does depends on the calibration evidence:
+The behavior of `gated` depends on the available calibration evidence:
 
 - **Full calibration** (every floor cleared, evidence unexpired): the verdict
-  passes through untouched, tagged `evalkit_authority=gating`.
-- **Thin evidence** (no artifact yet, no `calibrated_at`, too few held-out
-  labels, or a Wilson lower bound short of the floor): the verdict still comes
-  through, tagged `evalkit_authority=advisory` with the reason. Nothing is
-  suppressed. The judge may well be right; you just have not proved it, so a
-  release gate can ignore advisory results while a human still reads them.
-- **Present and bad evidence** (expired, or a measured TNR/TPR below the floor
-  on a sufficient sample): the verdict is *withheld*. The feedback carries an
-  error instead of a value, which keeps it out of every aggregate MLflow
-  computes. The wrapped judge is not called at all, so a known-untrustworthy
-  judge costs nothing per row.
+  passes through unmodified, tagged `evalkit_authority=gating`.
+- **Thin evidence** (no artifact yet, no `calibrated_at`, too few
+  held-out labels, or a Wilson lower bound short of the floor): the
+  verdict still comes through, tagged `evalkit_authority=advisory` with the
+  reason. Nothing is suppressed. The judge may well be correct, but you just have
+  not proved it, so a release gate can ignore advisory results while
+  a human still reads them.
+- **Present and bad evidence** (expired, or a measured TNR/TPR below the
+  floor on a sufficient sample): the verdict is *withheld*. The
+  feedback carries an error instead of a value, which excludes it from every
+  aggregate that MLflow computes. The wrapped judge is not called at all, so a
+  known-untrustworthy judge costs nothing per row.
 
 The split that matters is **absent** evidence versus **bad** evidence. A judge
-nobody has measured is unproven, not disproven. Silencing it would cost you all
-your existing signal the day you adopt the gate.
+that nobody has measured is unproven, not disproven.
+Silencing it would cost you all your existing signal the day you adopt the gate.
 
 To write a release gate against it:
 
@@ -87,32 +88,33 @@ mlflow_run_id = log_eval_run(
 
 The tracking server receives:
 
-- **Params:** the manifest (adapter, grader, target, dataset id, revision,
-  config and split, sampling seed and temperature, selection window).
+- **Params:** the manifest (adapter, grader, target, dataset id,
+  revision, config and split, sampling seed and temperature, selection window).
 - **Metrics:** outcome counts recounted from the samples, plus the pass rate
-  *with its confidence interval*. Every operational outcome has its own
-  counter, so a harness that crashed on ten samples never reads as a system
-  that got ten answers wrong.
-- **Tags:** every provenance field `compare_runs` checks, namespaced under
-  `evalkit.provenance.*` so MLflow's run search can filter on them, plus the
-  judge's authority level.
-- **Artifacts:** the full run body at `evalkit/run.json` and the calibration
+  *with its confidence interval*. Every operational outcome has
+  a separate counter, so a harness that crashed on ten samples never reads
+  as a system that got ten answers wrong.
+- **Tags:** every provenance field `compare_runs` checks, namespaced
+  under `evalkit.provenance.*` so that MLflow's run search can filter on them,
+  along with the judge's authority level.
+- **Artifacts:** the complete run body at `evalkit/run.json` and the calibration
   record at `evalkit/calibration.json`.
 
 Three behaviors to know:
 
-- **Secrets are scrubbed before anything is sent.** Redaction runs once, on the
-  way out, with `DEFAULT_REDACTION_POLICY`. The reporters differ: they apply
-  only the policy you pass, because a report file stays on your disk and an
+- **Secrets are redacted before anything is sent.** Redaction runs once, during
+  export, using `DEFAULT_REDACTION_POLICY`. The reporters differ: they apply only
+  the policy you supply, because a report file remains on your local disk and an
   export does not. Pass `redaction_policy=RedactionPolicy()` to opt out on
   purpose.
-- **Your MLflow configuration is left as it was.** The export uses
-  `MlflowClient` with explicit run IDs and never calls `mlflow.set_experiment`
-  or `mlflow.start_run`. You can call it inside your own `with
-  mlflow.start_run()` block; it creates a sibling run and leaves yours active.
-- **Absent measurements are omitted, not zeroed.** If no sample recorded
-  latency or cost, those metrics do not exist on the run. A `0.0` would be a
-  fabricated observation in somebody's chart.
+- **Your MLflow configuration remains unchanged.** The export uses
+  `MlflowClient` with explicit run identifiers and never calls
+  `mlflow.set_experiment` or `mlflow.start_run`. You can call it inside your own
+  `with mlflow.start_run()` block; it creates a sibling run and leaves yours
+  active.
+- **Absent measurements are omitted, not recorded as zero.** If no sample
+  recorded latency or cost, those metrics do not exist on the run. A `0.0`
+  would be a fabricated observation in somebody's chart.
 
 ## Compare two runs, or be told why you cannot
 
@@ -131,13 +133,13 @@ IncompatibleRuns: MLflow runs 'a1b2' and 'c3d4' are not comparable:
   sampling seed differs: 7 != 99
 ```
 
-There is no "here's a delta, with a caveat" mode, because a caveat does not
-survive being pasted into a slide. `seed` is required and keyword-only for the
-same reason: a comparison read from a shared tracking server is the one most
+There is no mode that reports a difference with a caveat, because a caveat does
+not survive being copied into a slide. `seed` is required and keyword-only for
+the same reason: a comparison read from a shared tracking server is the one most
 likely to be quoted later.
 
-A run this package did not export is refused too. A foreign run has no manifest
-or provenance, so nothing can support a comparability claim.
+The function also refuses any run that this package did not export, because such
+a run has no manifest or provenance that could support a comparability claim.
 
 ## Use an evalkit grader as an MLflow scorer
 
@@ -156,10 +158,11 @@ scorer = as_mlflow_scorer(
 mlflow.genai.evaluate(data=eval_dataset, scorers=[scorer])
 ```
 
-`PASS` becomes `True`. `FAIL` and `PARTIAL` become `False`. `ABSTAIN`, `ERROR`,
-and `UNAVAILABLE` become a feedback *error*, never `False`: none of them says
-the system under test got the answer wrong. As errors, MLflow keeps them out of
-the aggregate instead of averaging them in as failures.
+The adapter converts `PASS` to `True`, and both `FAIL` and `PARTIAL` to `False`.
+`ABSTAIN`, `ERROR`, and `UNAVAILABLE` become a feedback *error*, never `False`,
+because none of them indicates that the system under test answered incorrectly.
+MLflow excludes errors from the aggregate instead of averaging them in as
+failures.
 
 ## The same surface on Langfuse
 
@@ -180,35 +183,36 @@ score_with_calibration_gate(
 )
 ```
 
-A run becomes one root observation carrying the manifest, provenance,
-recounted summary, and full run body in its metadata, with one child
-observation and score per sample. Langfuse aggregates scores by name, which
+A run becomes one root observation whose metadata carries the
+manifest, provenance, recalculated summary, and complete run body, with one child
+observation and score for every sample. Langfuse aggregates scores by name, which
 shapes three behaviors:
 
-- **Demotion renames the score.** A gating judge writes to `faithfulness`. An
-  advisory one writes to `faithfulness.advisory`. One proven unreliable writes
-  no numeric score, only a categorical `faithfulness.unavailable`. Writing an
-  advisory value under the gating name would move the aggregate before anyone
-  read the metadata explaining why it should not.
-- **Non-verdicts never become `0.0`.** A sample that errored before grading, or
-  a grader that abstained, is recorded as a categorical `evalkit.grade_status`,
-  where nothing can average it into your dashboard.
-- **There is no `compare_langfuse_runs`, on purpose.** Langfuse has no artifact
-  store, so a full run body cannot be retrieved as it can from MLflow.
-  Rebuilding one from trace metadata would be inference presented as
-  measurement. Export both runs and compare the `EvalRunResult` objects
-  directly with `agentic_evalkit.stats.compare_runs`.
+- **Demotion renames the score.** A gating judge writes to `faithfulness`, an
+  advisory judge writes to `faithfulness.advisory`, and a judge proven unreliable
+  writes no numeric score, only a categorical `faithfulness.unavailable`. Writing
+  an advisory value under the gating name would alter the aggregate before anyone
+  had read the metadata explaining why it should not.
+- **Non-verdicts never become `0.0`.** A sample that errored before
+  grading, or a grader that abstained, is recorded as a categorical
+  `evalkit.grade_status`, which cannot be averaged into your dashboard.
+- **There is deliberately no `compare_langfuse_runs`.** Langfuse has no artifact
+  store, so the complete run body cannot be retrieved as it can from MLflow.
+  Rebuilding it from trace metadata would present inference as measurement.
+  Export both runs and compare the `EvalRunResult` objects directly with
+  `agentic_evalkit.stats.compare_runs`.
 
 ## What this does not do
 
-- It does not make any judge more accurate. That is what alignment is for.
-- It does not replace MLflow or Langfuse. There is no UI, trace store,
-  registry, or gateway here.
-- Gating is only as good as the calibration artifact. This package enforces
+- It does not improve any judge's accuracy, which is the purpose of alignment.
+- It does not replace MLflow or Langfuse, and it provides no user interface,
+  trace store, registry, or gateway.
+- Gating is only as reliable as the calibration artifact. This package enforces
   the floors; it does not collect your human labels.
 - The Langfuse bridge is tested against the client protocol it declares, not a
-  live server. The MLflow bridge is tested against a real local MLflow store.
+  live server, whereas the MLflow bridge is tested against a real local MLflow
+  store.
 
-The design rules behind the bridges, including why redaction defaults
-differently here than in the reporters, are in
-[ADR-0022](../adr/0022-host-platform-integration-boundary.md).
+[ADR-0022](../adr/0022-host-platform-integration-boundary.md) documents the
+design decisions behind the bridges, including why the redaction default here
+differs from that of the reporters.

@@ -8,7 +8,8 @@ any empty directory outside this repository.
 
 ```bash
 python -m venv .venv
-# Windows: .venv\Scripts\activate — Linux/macOS: source .venv/bin/activate
+# Windows: .venv\Scripts\activate
+# Linux/macOS: source .venv/bin/activate
 pip install agentic-evalkit
 ```
 
@@ -38,8 +39,9 @@ fresh environment you should see:
 
 `doctor` exits nonzero only if a check reports `error`. If your network blocks
 Hugging Face (for example, behind a strict proxy), `huggingface_health` shows
-`error` and `doctor` exits with code 3. Steps 5 and 6 then fail: `run` stops
-with exit code 4 and the error `dataset_provider_unavailable`. Use
+`error` and `doctor` exits with code 3. `run` in step 5 then stops with exit
+code 4 and the error `dataset_provider_unavailable`, so step 6 has no report
+to read. Use
 `doctor --offline` to skip the network check, and use a local dataset file
 instead (see [Providers](providers.md)).
 
@@ -125,9 +127,9 @@ agentic-evalkit compare run-a.json run-b.json --bootstrap-samples 1000 --seed 0
 
 `compare` rejects incompatible runs (different dataset revision, adapter,
 grader, target, sampling policy, or attempt count) and lists every mismatch
-instead of producing a misleading delta. It does **not** check that both runs
-used the same sample selection: it compares only the samples they share. Check
-the printed `paired=` count against what you expected.
+instead of producing a misleading delta. It does not check that both runs used
+the same sample selection, because it compares only the samples they share, so
+check the printed `paired=` count against what you expected.
 
 ## Provider failures print an error code, not a traceback
 
