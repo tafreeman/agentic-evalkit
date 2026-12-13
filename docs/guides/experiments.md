@@ -6,7 +6,9 @@ that define provenance.  Each arm is either an EvalKit manifest or a pinned
 HELM preparation/evaluation request.  A run directory records immutable input
 identity, per-arm status, checksums, canonical native reports, and checkpoints.
 
-Use the dedicated commands rather than the one-off `run` command:
+Experiments are on `main` but not in the 0.4.1 PyPI release, so run them from a
+source checkout with `uv`. Use the dedicated commands rather than the one-off
+`run` command:
 
 ```powershell
 uv run --no-sync agentic-evalkit experiments validate <experiment.yaml>
