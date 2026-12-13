@@ -92,9 +92,10 @@ that:
   calibrated within the last 90 days (`calibrated_at`);
 - the held-out calibration has at least 30 positive and 30 negative labels;
 - both TPR (true positive rate) and TNR (true negative rate) meet the
-  calibration's threshold and the project floor of TNR ≥ 0.95 and
-  TPR ≥ 0.85, and the 95% Wilson lower bound of each also clears that floor,
-  so a high rate measured on few samples cannot gate;
+  calibration's threshold and the project floor of TNR ≥ 0.95 and TPR ≥ 0.85,
+  and the 95% Wilson lower bound of each (a conservative estimate that accounts
+  for sample size) also clears that floor, so a high rate measured on few
+  samples cannot gate;
 - when coverage counts are present, the non-verdict rate
   (`(abstained + errored) / total_labeled`) is at most 0.05, so a judge that
   only answers the easy rows cannot earn gating authority on the rest;

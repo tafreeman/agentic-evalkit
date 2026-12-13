@@ -69,9 +69,11 @@ metadata = ContaminationMetadata(
 ```
 
 - `held_out=True` records your statement that the dataset was never published,
-  so it should not be in any model's pretraining corpus. Nothing checks or
-  enforces the flag; it is record-keeping for whoever reads the report. This is
-  not the judge-calibration held-out corpus; see the field's docstring.
+  so it should not be in any model's pretraining corpus. Nothing verifies that
+  statement or blocks a run because of it. The one check is that a `held_out`
+  dataset cannot also set `public_since`; otherwise the flag is record-keeping
+  for whoever reads the report. This is not the judge-calibration held-out
+  corpus; see the field's docstring.
 - Embed each `canary_ids` token in your task content, then check model outputs
   with `agentic_evalkit.graders.find_canary_leaks` and `canary_leak_evidence`.
   A canary echoed back is a memorization or leakage tripwire. Matching is

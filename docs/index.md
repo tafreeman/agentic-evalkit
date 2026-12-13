@@ -1,6 +1,6 @@
 ---
 title: agentic-evalkit
-description: Evaluate agentic systems with reproducible, evidence-first grading, using dataset discovery, objective-first grading and statistical comparison that work with any agent framework.
+description: Evaluate agentic systems with reproducible, evidence-first grading. Dataset discovery, objective checks and statistical comparison work with any agent framework.
 hide:
   - toc
 ---
@@ -143,12 +143,13 @@ Many evaluation frameworks tie dataset access, grading, and reporting to a speci
 - [CLI reference](guides/cli-reference.md) lists every command and option, offline behavior, and the exit codes
 - [Providers](guides/providers.md) covers local file formats, Hugging Face authentication, the cache, and `--offline` mode
 - [Graders](guides/graders.md) explains the evidence order and what a model judge needs before it can gate
-- [Targets](guides/targets.md) connects callable, subprocess-JSONL, HTTP, MCP-stdio, and Claude Agent SDK targets
+- [Targets](guides/targets.md) shows how to connect callable, subprocess-JSONL, HTTP, MCP-stdio, and Claude Agent SDK targets
 - [SWE-bench](guides/swebench.md) covers preview, prediction export, and the harness boundary
-- [HTTP agent example](guides/http-agent-example.md) evaluates a tool-using agent over HTTP
-- [MLflow & Langfuse bridge](guides/mlflow-langfuse-bridge.md) gates judge authority inside either platform
-- [Experiments](guides/experiments.md) validates, runs, resumes and compares saved multi-arm experiments (source install only, not in the 0.4.1 PyPI release)
-- [Integrity audit](guides/integrity.md) audits coding runs for known-fix lookups, test edits, and grader exploits (source install only)
+- [HTTP agent example](guides/http-agent-example.md) shows how to evaluate a tool-using
+  agent over HTTP
+- [MLflow & Langfuse bridge](guides/mlflow-langfuse-bridge.md) shows how to gate judge authority inside either platform
+- [Experiments](guides/experiments.md) shows how to validate, run, resume and compare saved multi-arm experiments (source install only, not in the 0.4.1 PyPI release)
+- [Integrity audit](guides/integrity.md) shows how to audit coding runs for known-fix lookups, test edits, and grader exploits (source install only)
 - [Benchmark validity](guides/benchmark-validity.md) helps you decide what a result can claim before you run it
 </div>
 

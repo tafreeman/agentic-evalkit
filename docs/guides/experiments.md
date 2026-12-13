@@ -7,8 +7,8 @@ HELM preparation/evaluation request.  A run directory records immutable input
 identity, per-arm status, checksums, canonical native reports, and checkpoints.
 
 Experiments are on `main` but not in the 0.4.1 PyPI release, so run them from a
-source checkout with `uv`. Use the dedicated commands rather than the one-off
-`run` command:
+source checkout, after `uv sync --all-groups` has set up the environment. Use
+the dedicated commands rather than the one-off `run` command:
 
 ```powershell
 uv run --no-sync agentic-evalkit experiments validate <experiment.yaml>

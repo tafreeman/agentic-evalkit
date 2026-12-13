@@ -18,9 +18,9 @@ those dates, not an audit of each project's source code.
 | [MLflow](https://mlflow.org/docs/latest/genai/) | Apache-2.0 ML/GenAI lifecycle platform, self-hostable | Tracking server and UI, experiment/model/prompt registries, 60+ framework integrations, and judge alignment, a SIMBA optimizer over ≥10 human-labeled traces that raises judge–human agreement |
 | [Langfuse](https://langfuse.com/docs) | Self-hostable LLM observability and evaluation platform | OpenTelemetry-based tracing, datasets and dataset runs, scores attached to traces |
 
-The original positioning statement also named Harbor, LightEval, and
-[OpenAI Evals](https://github.com/openai/evals), which OpenAI is winding down
-according to the cookbook note in the promptfoo row above.
+Harbor, LightEval and [OpenAI Evals](https://github.com/openai/evals) are in the
+same field. OpenAI is winding down the last of these, according to the cookbook
+note in the promptfoo row above.
 
 ### MLflow is the closest rival
 

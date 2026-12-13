@@ -48,7 +48,7 @@ outcomes from trajectories, and it recommends several trials and graders built
 for each task. [January 2026 guidance](https://www.anthropic.com/engineering/demystifying-evals-for-ai-agents)
 
 The experiment comparator pairs matching task instances and reports missing or
-operationally invalid pairs on their own. Repeated attempts are grouped by task,
+operationally invalid pairs separately. Repeated attempts are grouped by task,
 because they are not extra independent benchmark questions. The resulting comparison
 describes the selected tasks under the saved setup. It does not turn a small
 regression fixture into evidence about general model capability.
