@@ -23,8 +23,8 @@ A CLI manifest can build only `callable`, `subprocess`, and `http` targets.
 ## `CallableTarget`
 
 `CallableTarget` wraps an in-process Python callable, either synchronous or
-asynchronous. Synchronous callables execute through `asyncio.to_thread` so that
-they never block the event loop, and both kinds are bounded by
+asynchronous. Synchronous callables run through `asyncio.to_thread` so that
+they never block the event loop, and both kinds are wrapped with
 `asyncio.timeout`.
 
 ```python
@@ -50,10 +50,9 @@ does not move.
 
 ## `SubprocessTarget`
 
-`SubprocessTarget` communicates using JSONL over standard input and output. It
-sends one compact UTF-8 JSON line to the process and then closes standard input,
-so the process should read one line, do its work, and write one JSON
-response line:
+`SubprocessTarget` speaks JSONL over standard input and output. It sends one
+compact UTF-8 JSON line to the process and closes standard input. The process
+should read one line, do its work, and write one JSON response line:
 
 ```python
 # echo_target.py — a minimal example target
@@ -87,7 +86,7 @@ there.
 
 ## `HttpTarget`
 
-`HttpTarget` invokes a remote HTTP endpoint using a versioned JSON
+`HttpTarget` invokes a remote HTTP endpoint with a versioned JSON
 request/response mapping, an authentication hook, a retry policy, and trace
 correlation.
 
@@ -134,9 +133,9 @@ For a full worked example, see the [HTTP agent example](http-agent-example.md).
 
 ## `McpTarget`
 
-`McpTarget` implements MCP (the Model Context Protocol), which exchanges
-newline-delimited JSON-RPC 2.0 messages over a spawned server's standard input
-and output. Every `execute()` spawns a fresh server process, performs the
+`McpTarget` speaks MCP (the Model Context Protocol) as newline-delimited
+JSON-RPC 2.0 over a spawned server's standard input and output. Every
+`execute()` spawns a fresh server process, performs the
 `initialize` handshake, sends `notifications/initialized`, makes exactly one
 `tools/call`, and tears the process down. No server outlives a sample, so no
 state leaks between samples and runs are reproducible and parallel-safe.

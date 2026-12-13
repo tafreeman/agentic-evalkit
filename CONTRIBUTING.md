@@ -1,7 +1,7 @@
 # Contributing to agentic-evalkit
 
-This page explains how to set up your local development environment, which
-verification checks every change must pass, and how to open a pull request.
+This page covers local setup, the checks every change must pass, and how to
+open a pull request.
 
 ## Set up
 
@@ -15,8 +15,7 @@ uv run agentic-evalkit --help # run the CLI from your checkout
 
 ## Checks to run before a pull request
 
-Run all of these commands from the repository root before you open a pull
-request:
+Run these from the repository root:
 
 ```bash
 uv sync --all-groups
@@ -38,8 +37,7 @@ uv run mypy
 
 ## Code style
 
-- Ruff enforces formatting and linting, and mypy in strict mode enforces the
-  type annotations.
+- Ruff enforces formatting and linting. Strict mypy enforces types.
 - Public models are immutable Pydantic v2 models (`frozen=True`,
   `extra="forbid"`). See [ADR-0002](docs/adr/0002-immutable-versioned-contracts.md).
 
@@ -59,8 +57,8 @@ tests enforce this dependency boundary:
 ## Documentation
 
 The documentation lives under `docs/` and is built with
-[MkDocs Material](https://squidfunk.github.io/mkdocs-material/) in strict mode,
-which means that any warning causes the build to fail.
+[MkDocs Material](https://squidfunk.github.io/mkdocs-material/) in strict mode.
+A build with warnings fails.
 
 ```bash
 uv run mkdocs build --strict
@@ -73,7 +71,7 @@ initial-release plan, the ADRs, and the guides are all published.
 
 ## Release gates
 
-Before a release, the following additional checks must also pass:
+A release also needs these to pass:
 
 ```bash
 uv run pytest tests/contract/test_dependency_boundary.py tests/contract/test_adrs.py tests/contract/test_public_docs.py -v
@@ -83,15 +81,15 @@ uv run pytest tests/live -m live -v                      # needs network access
 ```
 
 The clean-wheel test installs only the built wheel into a temporary environment
-outside the repository. It then verifies that the CLI and the package imports
+outside the repository. It then checks that the CLI and the package imports
 work when no host repository is present on `sys.path`.
 
 - You can also run the offline gates on demand, either through the manually
   triggered `.github/workflows/release-gates.yml` workflow or locally with
   `.claude/skills/release-gate/scripts/run-gates.sh`.
 - The live Hugging Face gate runs weekly and on demand through
-  `.github/workflows/live-provider.yml`. If a temporary outage causes it to fail,
-  document that as a known issue, and do not retry it into a false pass.
+  `.github/workflows/live-provider.yml`. A transient outage there is a known
+  issue to document, not something to retry into a false pass.
 
 ## Commits and pull requests
 
@@ -101,8 +99,8 @@ work when no host repository is present on `sys.path`.
 4. Open a pull request that describes the change and the tests that cover it.
 
 If you are an AI coding agent, read [AGENTS.md](AGENTS.md).
-Design decisions are governed by the ADRs (architecture decision records) under
-`docs/adr/`.
+The ADRs (architecture decision records) under `docs/adr/` govern design
+decisions.
 
 ## Reporting security issues
 

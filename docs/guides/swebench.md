@@ -13,7 +13,7 @@
 `princeton-nlp/SWE-bench_Verified` (config `default`, split `test`) is the
 curated `swe-bench-verified` preset, which contains real-world GitHub
 issue-resolution tasks. Without Docker or a code checkout you can discover,
-preview, and project it, and you can export official predictions for it.
+preview, project, and export official predictions for it.
 Authoritative resolved or unresolved grading needs the optional `swebench`
 capability, so install `agentic-evalkit[swebench]` and run a reachable Docker
 daemon (see below).
