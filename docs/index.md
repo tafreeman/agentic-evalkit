@@ -140,7 +140,7 @@ Many evaluation frameworks tie dataset access, grading, and reporting to a speci
 <h3 class="dc-title">Guides</h3>
 
 - [Quickstart](guides/quickstart.md) takes you from install to a first JSON report and then an HTML report
-- [CLI reference](guides/cli-reference.md) lists every command and option, offline behavior, and the exit codes
+- [CLI reference](guides/cli-reference.md) lists every command, its common options, offline behavior, and the exit codes
 - [Providers](guides/providers.md) covers local file formats, Hugging Face authentication, the cache, and `--offline` mode
 - [Graders](guides/graders.md) explains the evidence order and what a model judge needs before it can gate
 - [Targets](guides/targets.md) shows how to connect callable, subprocess-JSONL, HTTP, MCP-stdio, and Claude Agent SDK targets

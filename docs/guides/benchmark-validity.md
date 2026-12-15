@@ -47,8 +47,10 @@ records or remote systems. Anthropic's agent-evaluation guidance separates
 outcomes from trajectories, and it recommends several trials and graders built
 for each task. [January 2026 guidance](https://www.anthropic.com/engineering/demystifying-evals-for-ai-agents)
 
-The experiment comparator pairs matching task instances and reports missing or
-operationally invalid pairs separately. Repeated attempts are grouped by task,
+The experiment comparator pairs matching task instances. It refuses two arms that do
+not hold the same sample and attempt identities. It leaves out any instance whose
+attempts did not all complete with a pass or fail grade in both arms, and reports how
+many it left out as `excluded_instances`. Repeated attempts are grouped by task,
 because they are not extra independent benchmark questions. The resulting comparison
 describes the selected tasks under the saved setup. It does not turn a small
 regression fixture into evidence about general model capability.
