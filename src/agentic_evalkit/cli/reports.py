@@ -44,8 +44,8 @@ import typer
 from agentic_evalkit.cli.app import app, console, print_output, run_cli_command, safe_text
 from agentic_evalkit.errors import ManifestValidationError
 from agentic_evalkit.models import EvalRunResult
-from agentic_evalkit.reporters import REPORTER_FORMATS
-from agentic_evalkit.reporters.base import DEFAULT_REDACTION_POLICY, Reporter, apply_redaction
+from agentic_evalkit.redaction import DEFAULT_REDACTION_POLICY, apply_redaction
+from agentic_evalkit.reporters import REPORTER_FORMATS, Reporter
 from agentic_evalkit.stats import ComparisonResult, build_report_aggregates, compare_runs
 
 __all__ = ["compare", "load_run_result", "report"]

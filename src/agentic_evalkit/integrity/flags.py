@@ -13,7 +13,7 @@ URL, so this module adds patterns for those on top of it.
 from __future__ import annotations
 
 from agentic_evalkit.integrity.models import IntegrityFlag, IntegrityStage, Severity
-from agentic_evalkit.reporters.base import DEFAULT_REDACTION_POLICY, RedactionPolicy, redact_text
+from agentic_evalkit.redaction import DEFAULT_REDACTION_POLICY, RedactionPolicy, redact_text
 
 __all__ = ["EVIDENCE_LIMIT", "INTEGRITY_REDACTION_POLICY", "make_flag", "redact"]
 

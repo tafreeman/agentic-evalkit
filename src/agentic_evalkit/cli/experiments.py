@@ -7,7 +7,6 @@ import csv
 import importlib.util
 import io
 import json
-import re
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, cast
@@ -42,7 +41,7 @@ from agentic_evalkit.experiment import (
 from agentic_evalkit.helm import helm_version, run_helm
 from agentic_evalkit.manifest import ManifestDocument, load_manifest
 from agentic_evalkit.provenance import compute_environment_fingerprint
-from agentic_evalkit.reporters.base import DEFAULT_REDACTION_POLICY
+from agentic_evalkit.redaction import DEFAULT_REDACTION_POLICY, redact_text
 from agentic_evalkit.runner import EvalRunner
 
 if TYPE_CHECKING:
@@ -137,10 +136,7 @@ def _update_arm(state: ExperimentState, arm: ArmState) -> ExperimentState:
 
 
 def _error_text(error: BaseException) -> str:
-    text = str(error)[:4000]
-    for pattern in DEFAULT_REDACTION_POLICY.secret_patterns:
-        text = re.sub(pattern, "[REDACTED]", text)
-    return text
+    return redact_text(str(error)[:4000], DEFAULT_REDACTION_POLICY)
 
 
 async def _run_native(

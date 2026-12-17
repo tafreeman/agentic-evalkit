@@ -6,7 +6,6 @@ import asyncio
 import contextlib
 import json
 import os
-import re
 import signal
 import subprocess
 import sys
@@ -14,7 +13,7 @@ from typing import TYPE_CHECKING
 
 from agentic_evalkit.errors import ManifestValidationError
 from agentic_evalkit.experiment import atomic_json, file_digest
-from agentic_evalkit.reporters.base import DEFAULT_REDACTION_POLICY
+from agentic_evalkit.redaction import DEFAULT_REDACTION_POLICY, redact_text
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -110,9 +109,7 @@ async def run_helm(config: HelmConfig, directory: Path, suite: str) -> Path:
             with (directory / "helm.log").open("a", encoding="utf-8") as log:
                 while line := await process.stdout.readline():
                     text = line.decode("utf-8", errors="replace")
-                    for pattern in DEFAULT_REDACTION_POLICY.secret_patterns:
-                        text = re.sub(pattern, "[REDACTED]", text)
-                    log.write(text)
+                    log.write(redact_text(text, DEFAULT_REDACTION_POLICY))
                     log.flush()
             code = await process.wait()
     except BaseException:

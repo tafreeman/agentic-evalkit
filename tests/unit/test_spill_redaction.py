@@ -36,7 +36,7 @@ import pytest
 
 from agentic_evalkit.artifacts import ArtifactRef, ArtifactStore
 from agentic_evalkit.models import ExecutionStatus, NormalizedExecutionResult
-from agentic_evalkit.reporters.base import DEFAULT_REDACTION_POLICY, RedactionPolicy
+from agentic_evalkit.redaction import DEFAULT_REDACTION_POLICY, RedactionPolicy
 from agentic_evalkit.runner import _LARGE_OUTPUT_THRESHOLD_BYTES, EvalRunner
 
 if TYPE_CHECKING:
@@ -52,7 +52,7 @@ _SECRET = "sk-" + "A" * 40
 # Bearer ..." header value. Each is planted here exactly as it would really
 # look, so these tests prove the spill path redacts all three formats, not
 # just the "sk-" case. Keep these in sync with the actual regex patterns in
-# ``agentic_evalkit.reporters.base.DEFAULT_REDACTION_POLICY``.
+# ``agentic_evalkit.redaction.DEFAULT_REDACTION_POLICY``.
 _SK_SECRET = _SECRET
 _HF_SECRET = "hf_" + "B" * 40
 _BEARER_SECRET = "Bearer " + "c" * 40

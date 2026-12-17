@@ -44,7 +44,7 @@ from agentic_evalkit.models import (
     LabeledJudgeSample,
     NormalizedExecutionResult,
 )
-from agentic_evalkit.reporters.base import DEFAULT_REDACTION_POLICY, RedactionPolicy
+from agentic_evalkit.redaction import DEFAULT_REDACTION_POLICY, RedactionPolicy
 
 _FINGERPRINT = "sha256:stub-judge-v1"
 _NOW = datetime(2026, 8, 10, 12, 0, 0, tzinfo=UTC)

@@ -43,7 +43,7 @@ from agentic_evalkit.models import (
     SampleResult,
     SamplingPolicy,
 )
-from agentic_evalkit.reporters import RedactionPolicy
+from agentic_evalkit.redaction import RedactionPolicy
 
 mlflow = pytest.importorskip("mlflow", reason="the mlflow extra is not installed")
 

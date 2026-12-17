@@ -55,7 +55,7 @@ from agentic_evalkit.models import (
     SampleResult,
 )
 from agentic_evalkit.models.samples import GraderSpec
-from agentic_evalkit.reporters import DEFAULT_REDACTION_POLICY, apply_redaction
+from agentic_evalkit.redaction import DEFAULT_REDACTION_POLICY, apply_redaction
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -250,7 +250,7 @@ def test_every_free_form_field_is_either_swept_or_deliberately_exempt(model: typ
     assert not uncategorized, (
         f"{model.__name__} has free-form field(s) {sorted(uncategorized)} that are neither "
         f"swept by apply_redaction nor listed as deliberately exempt. Decide which, and "
-        f"if swept, add the field to the sweep in reporters/base.py."
+        f"if swept, add the field to the sweep in redaction/scrub.py."
     )
 
 
@@ -385,7 +385,7 @@ def test_no_swept_field_carries_a_secret_into_the_redacted_body() -> None:
 
     assert _PLANTED_TOKEN not in body, (
         "a planted credential survived redaction and would have been transmitted; "
-        "compare the fields set in the fixture against the sweep in reporters/base.py"
+        "compare the fields set in the fixture against the sweep in redaction/scrub.py"
     )
 
 

@@ -79,7 +79,6 @@ purely as a record for a human to read later; nothing in the grading logic
 itself ever looks at it.
 """
 
-import re
 from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Protocol, runtime_checkable
@@ -103,11 +102,8 @@ from agentic_evalkit.graders.calibration import (
 )
 from agentic_evalkit.models import EvalSample, GradeResult, GradeStatus, NormalizedExecutionResult
 from agentic_evalkit.models.base import FrozenModel
-from agentic_evalkit.reporters.base import (
-    DEFAULT_REDACTION_POLICY,
-    RedactionPolicy,
-    _resolve_redaction_policy,
-)
+from agentic_evalkit.redaction import DEFAULT_REDACTION_POLICY, RedactionPolicy, redact_text
+from agentic_evalkit.redaction.policy import resolve_redaction_policy
 
 # If the judge's response doesn't parse, we try again -- but only up to
 # this many extra times, so 3 judge calls total at most.
@@ -138,9 +134,7 @@ def prepare_candidate_output_text(
     grader will never forward (ADR-0018, ADR-0024). Order is fixed: secrets
     are blanked first, then length is bounded, never the reverse.
     """
-    redacted = candidate_output
-    for pattern in redaction_policy.secret_patterns:
-        redacted = re.compile(pattern).sub("[REDACTED]", redacted)
+    redacted = redact_text(candidate_output, redaction_policy)
     if max_candidate_output_chars is None or len(redacted) <= max_candidate_output_chars:
         return redacted
     omitted = len(redacted) - max_candidate_output_chars
@@ -253,7 +247,7 @@ class JudgeGrader:
             answer before it's shown to the judge. This is never applied to
             the original question or the reference answer -- see the note
             below for why. Defaults to
-            :data:`~agentic_evalkit.reporters.base.DEFAULT_REDACTION_POLICY`,
+            :data:`~agentic_evalkit.redaction.DEFAULT_REDACTION_POLICY`,
             so secrets don't leak to a judge by accident. Pass
             ``RedactionPolicy()`` (an empty policy) to deliberately turn
             this off -- the single supported opt-out. Passing ``None`` is
@@ -296,7 +290,7 @@ class JudgeGrader:
         redaction_policy: RedactionPolicy | None = DEFAULT_REDACTION_POLICY,
         max_candidate_output_chars: int | None = DEFAULT_MAX_CANDIDATE_OUTPUT_CHARS,
     ) -> None:
-        redaction_policy = _resolve_redaction_policy(redaction_policy, caller="JudgeGrader")
+        redaction_policy = resolve_redaction_policy(redaction_policy, caller="JudgeGrader")
         self._judge = judge
         self._calibration = calibration
         self._gate = gate
@@ -570,7 +564,7 @@ class JudgeGrader:
         because both of those come from the dataset/task definition, which
         this framework controls; they aren't something the AI wrote, so
         there's nothing in them to blank out or worry about leaking
-        (``reporters.base._redact_execution``'s docstring explains the same
+        (``redaction.scrub._redact_execution``'s docstring explains the same
         reasoning).
 
         We blank out secrets before shortening the text, never the other way

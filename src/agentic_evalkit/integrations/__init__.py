@@ -24,7 +24,7 @@ can and must route it through :func:`~agentic_evalkit.integrations.base.redact_f
 A function the *host* calls per row -- a scorer, a gate -- never sees a run
 at all, so there is nothing for that pass to operate on; it scrubs the
 strings it is about to transmit with
-:func:`~agentic_evalkit.reporters.redact_text` instead. Both are real
+:func:`~agentic_evalkit.redaction.redact_text` instead. Both are real
 redaction and neither is optional. Listing a transmitting function in
 neither set, or in both, fails CI: the first is the leak, the second means
 nobody knows which guarantee actually holds.
@@ -81,7 +81,7 @@ REDACTION_ROUTED_SINKS: frozenset[str] = frozenset(
 
 #: The sinks the host calls per row, which never receive a run to redact and
 #: so scrub the strings they transmit with
-#: :func:`~agentic_evalkit.reporters.redact_text` instead. Also maintained by
+#: :func:`~agentic_evalkit.redaction.redact_text` instead. Also maintained by
 #: hand, and deliberately disjoint from :data:`REDACTION_ROUTED_SINKS`: a
 #: function belongs in exactly one, because which guarantee applies to it is
 #: something a reader must be able to look up rather than infer.

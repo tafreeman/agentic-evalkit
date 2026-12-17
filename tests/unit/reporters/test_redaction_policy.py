@@ -24,8 +24,8 @@ from agentic_evalkit.models import (
     SampleResult,
     is_output_spill_error_record,
 )
-from agentic_evalkit.reporters import DEFAULT_REDACTION_POLICY, RedactionPolicy, apply_redaction
-from agentic_evalkit.reporters.base import _is_artifact_digest
+from agentic_evalkit.redaction import DEFAULT_REDACTION_POLICY, RedactionPolicy, apply_redaction
+from agentic_evalkit.redaction.scrub import _is_artifact_digest
 
 if TYPE_CHECKING:
     from pathlib import Path
