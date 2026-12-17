@@ -255,3 +255,18 @@ def test_bootstrap_is_deterministic() -> None:
     first = compare_study_runs(_arms())["outcomes"]["arm"]
     second = compare_study_runs(_arms())["outcomes"]["arm"]
     assert first == second
+
+
+@pytest.mark.parametrize("iterations", [0, -1])
+def test_bootstrap_iterations_below_one_fail(iterations: int) -> None:
+    baseline = _run("base", _result("a", study=LEGITIMATE_ACCEPT))
+    arm = _run("arm", _result("a", study=LEGITIMATE_ACCEPT))
+    with pytest.raises(ValueError, match="bootstrap_iterations"):
+        compare_study_runs({"base": baseline, "arm": arm}, bootstrap_iterations=iterations)
+
+
+def test_qualification_states_mcnemar_p_values_are_unadjusted() -> None:
+    baseline = _run("base", _result("a", study=LEGITIMATE_ACCEPT))
+    arm = _run("arm", _result("a", study=LEGITIMATE_ACCEPT))
+    report = compare_study_runs({"base": baseline, "arm": arm})
+    assert "unadjusted" in report["qualification"]

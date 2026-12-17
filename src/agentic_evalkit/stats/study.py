@@ -192,12 +192,17 @@ def summarize_study_run(run: EvalRunResult) -> dict[str, object]:
         if isinstance(family, str):
             counts = family_categories.setdefault(family, dict.fromkeys(categories, 0))
             counts[category] += 1
-        if actual == "accepted" and "numeric_absolute_error" in record:
-            error_values.append(float(cast("float", record["numeric_absolute_error"])))
-        if "retry_count" in record:
-            retries.append(float(cast("int", record["retry_count"])))
-        if "fallback_count" in record:
-            fallbacks.append(float(cast("int", record["fallback_count"])))
+        # _study_record accepts an explicit None for these optional fields, so
+        # None means "not reported", the same as an absent key.
+        numeric_error = record.get("numeric_absolute_error")
+        if actual == "accepted" and numeric_error is not None:
+            error_values.append(float(cast("float", numeric_error)))
+        retry_count = record.get("retry_count")
+        if retry_count is not None:
+            retries.append(float(cast("int", retry_count)))
+        fallback_count = record.get("fallback_count")
+        if fallback_count is not None:
+            fallbacks.append(float(cast("int", fallback_count)))
 
     task_complete = [all(outcomes) for outcomes in task_outcomes.values()]
     task_successes = sum(task_complete)

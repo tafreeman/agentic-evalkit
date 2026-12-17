@@ -118,6 +118,31 @@ def test_study_categories_denominators_resources_and_no_raw_inputs() -> None:
     assert "secret" not in repr(summary)
 
 
+def test_explicit_null_optional_study_fields_count_as_not_reported() -> None:
+    # _study_record accepts None for these fields; aggregation must not call float(None).
+    nulls = {
+        "expected_action": "accept",
+        "actual_action": "accepted",
+        "answer_correct": True,
+        "numeric_absolute_error": None,
+        "retry_count": None,
+        "fallback_count": None,
+    }
+    reported = {
+        "expected_action": "accept",
+        "actual_action": "accepted",
+        "answer_correct": True,
+        "numeric_absolute_error": 0.25,
+        "retry_count": 2,
+        "fallback_count": 0,
+    }
+    summary = summarize_study_run(_run(_result("a", study=nulls), _result("b", study=reported)))
+    assert summary["categories"]["correct_acceptance"] == 2
+    assert summary["acceptance_conditioned_absolute_error"]["count"] == 1
+    assert summary["per_attempt"]["retry_count"]["count"] == 1
+    assert summary["per_attempt"]["fallback_count"]["count"] == 1
+
+
 def test_missing_labels_and_operational_and_grade_states_are_separate() -> None:
     summary = summarize_study_run(
         _run(

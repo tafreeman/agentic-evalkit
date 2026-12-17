@@ -41,6 +41,23 @@ the `0.4.1` release on PyPI. Nothing is published under this version.
 
 ### Fixed
 
+- Study metrics: a study record with an explicit `null` for `retry_count`,
+  `fallback_count` or `numeric_absolute_error` (which the validator accepts)
+  no longer raises `TypeError` during aggregation; it counts as not reported.
+- `compare_experiment_arms` now lets arms differ in `target_name`, matching
+  `compare_study_runs`; only the target identity and display name may differ.
+- `envelope_from_records` rejects a NaN, infinite or negative token rate
+  instead of emitting a NaN or negative `cost_usd`; emits `latency_ms` only
+  when every call reported a duration, and `model_name` only when every call
+  was attributed, in line with its missing-stays-missing rule. An integer
+  `duration_ms` beyond the float range is a `ValueError`, not `OverflowError`.
+- `SubprocessTarget` reports an integer `cost_usd`/`latency_ms` beyond the
+  float range as `invalid_telemetry` instead of raising `OverflowError`.
+- Diff guard: `copy from`/`copy to` headers now name a copy's paths, so a copy
+  onto a graded file whose source path contains ` b/` is flagged.
+- `compare_study_runs` rejects `bootstrap_iterations` below 1 (0 used to raise
+  `IndexError`), and its qualification notes that per-arm McNemar p-values are
+  unadjusted for multiple comparisons.
 - `compare` no longer drops unmatched observations silently.
   `ComparisonResult` gains `left_only_count` and `right_only_count`
   (additive, default 0, schema_version stays "1"), and the table output

@@ -202,6 +202,8 @@ def test_rejects_bad_response_telemetry(telemetry: object, expected_message: str
     [
         ({"latency_ms": float("nan")}, "finite nonnegative number"),
         ({"cost_usd": -0.01}, "finite nonnegative number"),
+        # An int beyond the float range must not escape as OverflowError.
+        ({"cost_usd": 10**400}, "finite nonnegative number"),
         ({"input_tokens": True}, "nonnegative integer"),
     ],
 )

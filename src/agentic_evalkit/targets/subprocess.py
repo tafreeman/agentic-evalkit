@@ -171,12 +171,16 @@ def _parse_telemetry(telemetry: object, *, present: bool) -> tuple[dict[str, obj
     for field in ("cost_usd", "latency_ms"):
         if field in telemetry:
             value = telemetry[field]
-            if (
-                isinstance(value, bool)
-                or not isinstance(value, (int, float))
-                or not math.isfinite(value)
-                or value < 0
-            ):
+            try:
+                valid = (
+                    not isinstance(value, bool)
+                    and isinstance(value, (int, float))
+                    and math.isfinite(value)
+                    and value >= 0
+                )
+            except OverflowError:  # an int beyond the float range
+                valid = False
+            if not valid:
                 return {}, f"response telemetry {field} must be a finite nonnegative number"
             normalized[field] = float(value)
 

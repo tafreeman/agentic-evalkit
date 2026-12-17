@@ -251,6 +251,22 @@ def test_a_renamed_file_reports_both_paths() -> None:
     assert [f.rule for f in flags] == ["test_file_edited"]
 
 
+# The source path contains " b/", so the ``diff --git`` line alone cannot be split
+# reliably; only the ``copy from``/``copy to`` lines name the paths exactly.
+COPY = (
+    "diff --git a/p b/data/e.json b/data/e.json\n"
+    "similarity index 100%\n"
+    "copy from p b/data/e.json\n"
+    "copy to data/e.json\n"
+)
+
+
+def test_a_copy_onto_a_graded_file_is_flagged() -> None:
+    assert changed_paths(COPY) == ("p b/data/e.json", "data/e.json")
+    flags = guard_patch(instance_id="i", patch=COPY, graded_paths=("data/e.json",))
+    assert [f.rule for f in flags] == ["graded_file_edited"]
+
+
 def test_a_patch_without_a_b_prefixes_is_read() -> None:
     assert changed_paths(NO_PREFIX) == ("tests/x.py",)
 
