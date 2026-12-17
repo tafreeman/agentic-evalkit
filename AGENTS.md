@@ -31,6 +31,15 @@ is being structurally hard to overclaim a result — treat every rule below as l
   per-worker `AGENTIC_EVALKIT_CACHE_DIR` (D-2, 2026-07-04).
 - Tests stay hermetic (`-m "not live"` default); never commit generated reports or `_bmad*` output.
 
+## Writing: everything that isn't code
+
+- Write every non-code file with the `write-as-me` skill (`~/.claude/skills/write-as-me/`),
+  always. That means all Markdown (README, CHANGELOG, CONTRIBUTING, AGENTS.md, `docs/` guides,
+  ADRs, plans, specs) and any other prose file, plus commit messages and pull request and issue
+  descriptions. Invoke the skill before you draft; never write this text freehand.
+- This overrides the skill's own note that repo docs follow `_voice.md`: in this repo, use the
+  skill for them too.
+
 ## Deeper context
 
 - **Tracked source of truth:** `docs/adr/` + `docs/specs/` + [CONTRIBUTING.md](CONTRIBUTING.md).
