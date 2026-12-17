@@ -56,7 +56,7 @@ is being structurally hard to overclaim a result — treat every rule below as l
 
 ## Portfolio context
 
-Standalone publishable library + Typer CLI (`agentic-evalkit`; `main` is `0.5.0.dev0`, PyPI is `0.4.1`) that grades AI/agent outputs and produces the evidence for the verdict. Tracked skills: `.Codex/skills/release-gate/` and `.Codex/skills/write-adr/`.
+Standalone publishable library + Typer CLI (`agentic-evalkit`; `pyproject.toml` holds the version, and PyPI can lag `main`) that grades AI/agent outputs and produces the evidence for the verdict. Tracked skills: `.Codex/skills/release-gate/` and `.Codex/skills/write-adr/`.
 
 ### Command surface deltas vs CONTRIBUTING.md
 
