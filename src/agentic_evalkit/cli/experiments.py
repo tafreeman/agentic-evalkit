@@ -135,8 +135,18 @@ def _update_arm(state: ExperimentState, arm: ArmState) -> ExperimentState:
     )
 
 
+#: The most characters of an arm's error kept on its state file.
+_MAX_ERROR_TEXT_CHARS = 4000
+
+
 def _error_text(error: BaseException) -> str:
-    return redact_text(str(error)[:4000], DEFAULT_REDACTION_POLICY)
+    """Redact ``str(error)``, then bound it, for the arm's state file.
+
+    Redaction runs first, the order ADR-0018 fixes for judge output: cutting
+    first can split a secret at the boundary and leave a fragment too short
+    for any pattern to match.
+    """
+    return redact_text(str(error), DEFAULT_REDACTION_POLICY)[:_MAX_ERROR_TEXT_CHARS]
 
 
 async def _run_native(
