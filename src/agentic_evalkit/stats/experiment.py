@@ -24,7 +24,9 @@ def compare_experiment_arms(
     for field in ("environment_fingerprint", "code_fingerprint", "target_fingerprint"):
         if getattr(left.manifest, field) is None or getattr(right.manifest, field) is None:
             raise IncompatibleRuns(message=f"missing {field} provenance")
-    excluded = {"run_name", "target_fingerprint"}
+    # Same arm-identity fields as stats.study_compare._ARM_IDENTITY_FIELDS: the
+    # target's label and fingerprint plus the run's display name.
+    excluded = {"run_name", "target_name", "target_fingerprint"}
     if left.manifest.model_dump(exclude=excluded) != right.manifest.model_dump(exclude=excluded):
         raise IncompatibleRuns(
             message="arms differ in dataset, sampling, grader, or other non-target configuration"

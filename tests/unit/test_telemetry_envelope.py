@@ -127,3 +127,38 @@ def test_empty_records_yield_only_coverage() -> None:
 def test_malformed_records_fail_loudly(override: dict[str, object], match: str) -> None:
     with pytest.raises(ValueError, match=match):
         envelope_from_records([_record("c1", **override)])
+
+
+def test_partial_durations_omit_latency_but_keep_coverage() -> None:
+    envelope = envelope_from_records([_record("c1"), _record("c2", duration_ms=None)])
+    assert "latency_ms" not in envelope
+    assert envelope["environment_metadata"][COVERAGE_KEY]["with_duration_ms"] == 1
+
+
+def test_unattributed_call_suppresses_model_name() -> None:
+    envelope = envelope_from_records(
+        [_record("c1"), _record("c2", served_model=None, requested_model=None)]
+    )
+    assert "model_name" not in envelope
+    coverage = envelope["environment_metadata"][COVERAGE_KEY]
+    assert coverage["models"] == ["m-served"]
+    assert coverage["unattributed"] == 1
+
+
+@pytest.mark.parametrize(
+    ("input_rate", "output_rate", "match"),
+    [
+        (float("nan"), 1e-6, "input_rate"),
+        (1e-6, -1.0, "output_rate"),
+        (1e-6, float("inf"), "output_rate"),
+        (True, 1e-6, "input_rate"),
+    ],
+)
+def test_invalid_rates_are_rejected(input_rate: float, output_rate: float, match: str) -> None:
+    with pytest.raises(ValueError, match=match):
+        envelope_from_records([_record("c1")], input_rate=input_rate, output_rate=output_rate)
+
+
+def test_out_of_range_integer_duration_is_a_value_error() -> None:
+    with pytest.raises(ValueError, match="duration_ms"):
+        envelope_from_records([_record("c1", duration_ms=10**400)])

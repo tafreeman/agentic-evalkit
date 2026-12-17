@@ -91,6 +91,29 @@ def test_comparison_excludes_operational_results_from_paired_success() -> None:
     assert result["right_pass_rate"] == 0.0
 
 
+def test_comparison_allows_arms_that_differ_only_in_target_name() -> None:
+    left = _run(target="left", rows=(_row("one"),))
+    right = _run(target="right", rows=(_row("one"),))
+    right = right.model_copy(
+        update={"manifest": right.manifest.model_copy(update={"target_name": "other-target"})}
+    )
+
+    result = compare_experiment_arms(left, right, names=("left", "right"))
+
+    assert result["paired_instances"] == 1
+
+
+def test_comparison_refuses_arms_that_differ_in_grader() -> None:
+    left = _run(target="left", rows=(_row("one"),))
+    right = _run(target="right", rows=(_row("one"),))
+    right = right.model_copy(
+        update={"manifest": right.manifest.model_copy(update={"grader": "other-grader"})}
+    )
+
+    with pytest.raises(IncompatibleRuns, match="non-target configuration"):
+        compare_experiment_arms(left, right, names=("left", "right"))
+
+
 def test_comparison_refuses_different_sample_attempt_sets() -> None:
     left = _run(target="left", rows=(_row("one"),))
     right = _run(target="right", rows=(_row("two"),))

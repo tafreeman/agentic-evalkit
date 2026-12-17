@@ -15,8 +15,9 @@ verbatim.
 
 Two honesty rules, mirroring the study contract:
 
-* **Missing stays missing.** A token total is only emitted when *every* call
-  reported that token kind; a partial total would silently undercount.
+* **Missing stays missing.** A token or latency total is only emitted when
+  *every* call reported it, and a model name only when every call was
+  attributed to that one model; a partial total would silently undercount.
   Coverage counts always ride along under ``environment_metadata`` so a
   report can see how much of the work any total actually covers.
 * **Malformed fails.** A record that violates the portable shape raises
@@ -66,18 +67,29 @@ def _optional_int(record: Mapping[str, Any], field: str) -> int | None:
     return int(value)
 
 
+def _finite_nonnegative(value: object) -> float | None:
+    """``value`` as a float, or ``None`` when it is not a finite nonnegative number.
+
+    ``float()`` of an int beyond the float range raises ``OverflowError``;
+    here that is a malformed value, not a crash.
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        numeric = float(value)
+    except OverflowError:
+        return None
+    return numeric if math.isfinite(numeric) and numeric >= 0 else None
+
+
 def _optional_duration(record: Mapping[str, Any]) -> float | None:
     value = record.get("duration_ms")
     if value is None:
         return None
-    if (
-        isinstance(value, bool)
-        or not isinstance(value, (int, float))
-        or not math.isfinite(value)
-        or value < 0
-    ):
+    duration = _finite_nonnegative(value)
+    if duration is None:
         raise ValueError("record duration_ms must be a finite nonnegative number or None")
-    return float(value)
+    return duration
 
 
 def _optional_model(record: Mapping[str, Any], field: str) -> str | None:
@@ -149,11 +161,14 @@ def envelope_from_records(
         :data:`COVERAGE_KEY`.
 
     Raises:
-        ValueError: If a record is malformed, or if exactly one token rate
-            is supplied.
+        ValueError: If a record is malformed, if exactly one token rate is
+            supplied, or if a rate is not a finite nonnegative number.
     """
     if (input_rate is None) != (output_rate is None):
         raise ValueError("input_rate and output_rate must be supplied together or not at all")
+    for name, rate in (("input_rate", input_rate), ("output_rate", output_rate)):
+        if rate is not None and _finite_nonnegative(rate) is None:
+            raise ValueError(f"{name} must be a finite nonnegative number")
 
     calls = [_parse(record) for record in records]
     total = len(calls)
@@ -162,14 +177,14 @@ def envelope_from_records(
     durations = [c.duration_ms for c in calls if c.duration_ms is not None]
 
     envelope: dict[str, Any] = {}
-    # Token totals only when EVERY call reported — a partial sum would read
-    # as the whole sample's consumption while silently omitting unmeasured
-    # calls.
+    # Token and latency totals only when EVERY call reported — a partial sum
+    # would read as the whole sample's consumption while silently omitting
+    # unmeasured calls.
     if total and len(with_input) == total:
         envelope["input_tokens"] = sum(with_input)
     if total and len(with_output) == total:
         envelope["output_tokens"] = sum(with_output)
-    if durations:
+    if total and len(durations) == total:
         envelope["latency_ms"] = sum(durations)
     if (
         input_rate is not None
@@ -184,7 +199,8 @@ def envelope_from_records(
     # model served the whole sample; a fallback chain that crossed models is
     # reported under coverage instead of being flattened into a lie.
     models = list(dict.fromkeys(c.model for c in calls if c.model is not None))
-    if len(models) == 1:
+    unattributed = sum(1 for c in calls if c.model is None)
+    if len(models) == 1 and not unattributed:
         envelope["model_name"] = models[0]
 
     trace_refs = [f"call:{c.call_id}" for c in calls]
@@ -203,7 +219,7 @@ def envelope_from_records(
         "with_output_tokens": len(with_output),
         "with_duration_ms": len(durations),
         "models": models,
-        "unattributed": sum(1 for c in calls if c.model is None),
+        "unattributed": unattributed,
     }
     envelope["environment_metadata"] = metadata
     return envelope

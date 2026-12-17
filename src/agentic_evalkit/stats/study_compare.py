@@ -302,7 +302,7 @@ def compare_study_runs(
             first arm in mapping order.
         bootstrap_seed: Seed for the deterministic paired bootstrap; each arm
             pair derives its own seed from this one (ADR-0008).
-        bootstrap_iterations: Resamples per interval.
+        bootstrap_iterations: Resamples per interval; at least 1.
 
     Returns:
         A JSON-safe dict with the baseline name, the pairing rule, one
@@ -318,7 +318,10 @@ def compare_study_runs(
             or no instance is pairable for an arm.
         ManifestValidationError: If any study label is malformed — even on an
             instance that would otherwise be excluded.
+        ValueError: If ``bootstrap_iterations`` is less than 1.
     """
+    if isinstance(bootstrap_iterations, bool) or bootstrap_iterations < 1:
+        raise ValueError("bootstrap_iterations must be at least 1")
     if len(runs) < 2:
         raise _incompatible("study comparison requires at least two arms")
     baseline_name = baseline if baseline is not None else next(iter(runs))
@@ -347,6 +350,7 @@ def compare_study_runs(
         "qualification": (
             "conditional on paired, labeled, definitively graded instances; "
             "resource deltas are per-instance sums over attempts and cover "
-            "only instances where both arms reported the metric"
+            "only instances where both arms reported the metric; each arm's "
+            "McNemar p-value is unadjusted for comparing several arms to one baseline"
         ),
     }

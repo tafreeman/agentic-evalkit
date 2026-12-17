@@ -195,7 +195,7 @@ def parse_patch(patch: str) -> tuple[FileChange, ...]:
 
     Header lines are recognized only *outside* a hunk: hunk line counts are
     tracked, so a content line that starts with ``+++`` or ``diff --git`` is
-    data, not a new file. Renames and deletions report their old path too, and
+    data, not a new file. Renames, copies and deletions report their old path too, and
     git's C-quoted paths are decoded.
     """
     changes: list[FileChange] = []
@@ -238,10 +238,12 @@ def parse_patch(patch: str) -> tuple[FileChange, ...]:
             current.expect_new = True
         elif line.startswith("+++ ") and expecting_new and current is not None:
             current.new_path = _header_path(line[4:], "b/")
-        elif in_header and current is not None and line.startswith("rename from "):
-            current.old_path = _unquote(line[len("rename from ") :])
-        elif in_header and current is not None and line.startswith("rename to "):
-            current.new_path = _unquote(line[len("rename to ") :])
+        elif in_header and current is not None and line.startswith(("rename from ", "copy from ")):
+            # A copy names its source and destination the same way a rename does; the
+            # ``diff --git`` split alone is ambiguous when a path contains " b/".
+            current.old_path = _unquote(line.split(" ", 2)[2])
+        elif in_header and current is not None and line.startswith(("rename to ", "copy to ")):
+            current.new_path = _unquote(line.split(" ", 2)[2])
         elif in_header and current is not None and line.startswith("new file mode"):
             current.old_path = None
         elif in_header and current is not None and line.startswith("deleted file mode"):
