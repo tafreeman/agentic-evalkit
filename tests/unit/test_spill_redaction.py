@@ -28,7 +28,6 @@ from __future__ import annotations
 import asyncio
 import json
 import re
-import warnings
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, cast
 
@@ -77,23 +76,18 @@ def _default_runner(store: ArtifactStore) -> EvalRunner:
     )
 
 
-def _runner_with_explicit_none_policy(store: ArtifactStore) -> EvalRunner:
-    """Like ``_default_runner``, but passes ``redaction_policy=None``
-    explicitly -- the deprecated (but still-accepted) opt-out spelling under
-    test here, rather than the supported ``RedactionPolicy()`` spelling.
-    Warnings are suppressed here since the deprecation warning itself is
-    covered by its own dedicated test below.
+def _runner_with_empty_policy(store: ArtifactStore) -> EvalRunner:
+    """Like ``_default_runner``, but passes ``RedactionPolicy()``, the one
+    supported way to turn spill redaction off.
     """
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", DeprecationWarning)
-        return EvalRunner(
-            catalog=cast("Any", None),
-            adapters={},
-            targets={},
-            graders={},
-            artifact_store=store,
-            redaction_policy=None,
-        )
+    return EvalRunner(
+        catalog=cast("Any", None),
+        adapters={},
+        targets={},
+        graders={},
+        artifact_store=store,
+        redaction_policy=RedactionPolicy(),
+    )
 
 
 def _execution_with_output(output: dict[str, JsonValue]) -> NormalizedExecutionResult:
@@ -635,31 +629,28 @@ def test_a_successful_spill_keeps_a_targets_own_data_under_that_key(tmp_path: Pa
     assert spilled.artifacts["output_spill_error"] == {"note": "my own upload log"}
 
 
-def test_redaction_policy_none_emits_deprecation_warning(tmp_path: Path) -> None:
-    # `redaction_policy=None` is the deprecated opt-out spelling (DW-7):
-    # constructing an EvalRunner with it must raise a DeprecationWarning,
-    # naming RedactionPolicy() as the supported spelling instead.
-    root = tmp_path / "artifacts"
-    store = ArtifactStore(root)
+def test_redaction_policy_none_is_rejected(tmp_path: Path) -> None:
+    # `redaction_policy=None` was removed in 0.5.0. It must fail at
+    # construction, naming the replacement, rather than on the first spill.
+    store = ArtifactStore(tmp_path / "artifacts")
 
-    with pytest.warns(DeprecationWarning):
+    with pytest.raises(TypeError, match=r"removed in 0\.5\.0.*RedactionPolicy\(\)"):
         EvalRunner(
             catalog=cast("Any", None),
             adapters={},
             targets={},
             graders={},
             artifact_store=store,
-            redaction_policy=None,
+            redaction_policy=None,  # type: ignore[arg-type]
         )
 
 
-def test_redaction_policy_none_still_disables_spill_redaction(tmp_path: Path) -> None:
-    # Behavior must stay byte-identical to before the deprecation: a runner
-    # built with the deprecated `redaction_policy=None` spelling still spills
-    # a secret-containing output completely unredacted.
+def test_empty_redaction_policy_disables_spill_redaction(tmp_path: Path) -> None:
+    # A runner built with `RedactionPolicy()` spills a secret-containing
+    # output completely unredacted.
     root = tmp_path / "artifacts"
     store = ArtifactStore(root)
-    runner = _runner_with_explicit_none_policy(store)
+    runner = _runner_with_empty_policy(store)
 
     spilled = runner._spill_large_output(_large_secret_execution())
     assert "output_ref" in spilled.artifacts

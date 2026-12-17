@@ -42,14 +42,21 @@ the `0.4.1` release on PyPI. Nothing is published under this version.
   `DEFAULT_REDACTION_POLICY`, `apply_redaction` and `redact_text` from there.
   `agentic_evalkit.reporters` and `agentic_evalkit.reporters.base` still export
   the same four objects, so existing imports keep working. The private helpers
-  that moved (`_resolve_redaction_policy`, `_is_artifact_digest` and the
-  `_redact_*` sweep functions) are not aliased at the old path; the shared
-  policy normalizer is now `agentic_evalkit.redaction.policy.resolve_redaction_policy`.
+  that moved (`_is_artifact_digest` and the `_redact_*` sweep functions) are
+  not aliased at the old path.
   The runner, the judge, HELM log capture and experiment error text call
   `redact_text` instead of their own copies of the substitution; their output
   is unchanged.
 - Added `hypothesis` to the dev group and property tests for `wilson_interval`,
   `clustered_interval` and `compare_runs` symmetry (test-only).
+
+### Removed
+
+- `EvalRunner` and `JudgeGrader` no longer accept `redaction_policy=None`,
+  which 0.4.0 deprecated. This is a breaking change: passing `None` now raises
+  `TypeError` when the object is built. Pass `RedactionPolicy()` instead, which
+  turns redaction off exactly as `None` did. The private
+  `_resolve_redaction_policy` helper that normalized `None` is removed with it.
 
 ### Fixed
 

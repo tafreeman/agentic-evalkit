@@ -33,7 +33,7 @@ from agentic_evalkit.models import (
     GradeStatus,
     NormalizedExecutionResult,
 )
-from agentic_evalkit.redaction import DEFAULT_REDACTION_POLICY
+from agentic_evalkit.redaction import DEFAULT_REDACTION_POLICY, RedactionPolicy
 from agentic_evalkit.runner import _LARGE_OUTPUT_THRESHOLD_BYTES
 
 #: A secret-shaped substring matching ``DEFAULT_REDACTION_POLICY``'s
@@ -412,13 +412,13 @@ def test_the_candidate_output_cap_matches_the_runners_spill_threshold() -> None:
 
 
 @pytest.mark.asyncio
-async def test_redaction_policy_none_disables_redaction() -> None:
-    """``redaction_policy=None`` opts out: a planted secret reaches the judge
+async def test_empty_redaction_policy_disables_redaction() -> None:
+    """``RedactionPolicy()`` opts out: a planted secret reaches the judge
     verbatim, and no ``candidate_output_redacted`` key is added at all.
     """
     execution = _execution_with_output({"answer": f"the token is {_PLANTED_SECRET}"})
     judge = _FakeJudge(0.9)
-    grader = JudgeGrader(judge, calibration=None, gate=False, redaction_policy=None)
+    grader = JudgeGrader(judge, calibration=None, gate=False, redaction_policy=RedactionPolicy())
 
     result = await grader.grade(_sample(), execution)
 
@@ -426,23 +426,18 @@ async def test_redaction_policy_none_disables_redaction() -> None:
     assert "candidate_output_redacted" not in result.evidence
 
 
-@pytest.mark.asyncio
-async def test_redaction_policy_none_warns_and_still_disables_redaction() -> None:
-    """``redaction_policy=None`` is the deprecated opt-out spelling (DW-7):
-    constructing a ``JudgeGrader`` with it must raise a
-    ``DeprecationWarning``, and grading behavior must stay unchanged -- a
-    planted secret still reaches the judge verbatim.
+def test_redaction_policy_none_is_rejected() -> None:
+    """``redaction_policy=None`` was removed in 0.5.0. It must fail at
+    construction, naming the replacement, rather than reach ``grade()``,
+    where the failure would surface as an ERROR grade on every sample.
     """
-    execution = _execution_with_output({"answer": f"the token is {_PLANTED_SECRET}"})
-    judge = _FakeJudge(0.9)
-
-    with pytest.warns(DeprecationWarning):
-        grader = JudgeGrader(judge, calibration=None, gate=False, redaction_policy=None)
-
-    result = await grader.grade(_sample(), execution)
-
-    assert _PLANTED_SECRET in judge.calls[0].candidate_output
-    assert "candidate_output_redacted" not in result.evidence
+    with pytest.raises(TypeError, match=r"removed in 0\.5\.0.*RedactionPolicy\(\)"):
+        JudgeGrader(
+            _FakeJudge(0.9),
+            calibration=None,
+            gate=False,
+            redaction_policy=None,  # type: ignore[arg-type]
+        )
 
 
 @pytest.mark.asyncio

@@ -53,7 +53,7 @@ through.
   `DEFAULT_REDACTION_POLICY`, `apply_redaction` and `redact_text`, exported
   from `agentic_evalkit.redaction`. `resolve_redaction_policy` is importable
   from `redaction.policy` but not re-exported: it exists for the `None`
-  deprecation window and is removed with it.
+  deprecation window and is removed with it. Both were removed in 0.5.0.
 - The package imports only the standard library, pydantic,
   `agentic_evalkit.models` and itself. It is a leaf anything may depend on.
 - Every module outside the reporters package that needs redaction imports

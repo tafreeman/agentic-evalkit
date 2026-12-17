@@ -314,7 +314,7 @@ def test_redaction_covers_execution_artifacts(
     ``output_spill_error``, and a store that talks to something remote is
     free to echo a URL, a header, or a credential into that text. The runner
     redacts that message on the way in, but a caller may have switched the
-    runner's own spill redaction off (``redaction_policy=None`` is a
+    runner's own spill redaction off (``RedactionPolicy()`` is the
     documented opt-out), which leaves this report boundary as the only thing
     standing between that text and the written file."""
     run = pass_error_timeout_and_provenance_run
