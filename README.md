@@ -145,7 +145,7 @@ manifest = EvalRunManifest(
 
 This snippet is shortened. A real run also passes a dataset catalog, adapters, targets, graders, and an artifact store to `EvalRunner(...)`, then calls `.run(manifest)`. The [HTTP agent example](docs/guides/http-agent-example.md) is a complete, runnable script.
 
-The top-level package exports `CallableTarget`, `DatasetRef`, `EvalRunManifest`, `EvalRunner`, and `ExecutionTarget`. Everything else lives in subpackages such as `agentic_evalkit.targets`, `agentic_evalkit.graders`, `agentic_evalkit.reporters`, `agentic_evalkit.datasets`, and `agentic_evalkit.stats`.
+The top-level package exports `CallableTarget`, `DatasetRef`, `EvalRunManifest`, `EvalRunner`, and `ExecutionTarget`. Everything else lives in subpackages such as `agentic_evalkit.targets`, `agentic_evalkit.graders`, `agentic_evalkit.reporters`, `agentic_evalkit.redaction`, `agentic_evalkit.datasets`, and `agentic_evalkit.stats`.
 
 ## Optional extras
 

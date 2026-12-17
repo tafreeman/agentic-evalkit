@@ -100,8 +100,8 @@ from agentic_evalkit.provenance import (
     compute_environment_fingerprint,
     compute_target_fingerprint,
 )
+from agentic_evalkit.redaction import DEFAULT_REDACTION_POLICY, apply_redaction
 from agentic_evalkit.reporters import REPORTER_FORMATS
-from agentic_evalkit.reporters.base import DEFAULT_REDACTION_POLICY, apply_redaction
 from agentic_evalkit.runner import EvalRunner
 from agentic_evalkit.stats import build_report_aggregates
 from agentic_evalkit.targets.callable import CallableTarget

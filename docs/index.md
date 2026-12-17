@@ -59,7 +59,7 @@ This resolves the curated GSM8K preset from Hugging Face, runs five samples thro
 
 <div class="stat-strip" markdown>
 <div class="stat-item">
-  <div class="stat-value">28</div>
+  <div class="stat-value">29</div>
   <div class="stat-label">ADRs</div>
 </div>
 <div class="stat-item">
@@ -159,7 +159,7 @@ Many evaluation frameworks tie dataset access, grading, and reporting to a speci
 - [Architecture specification](specs/2026-07-02-agentic-evalkit-design.md) is the full design
 - [Prior art & build-vs-buy](prior-art.md) explains why I built this instead of adopting an existing framework
 - [Implementation plan](plans/2026-07-02-agentic-evalkit-initial-release.md) is the accepted initial-release plan. Other plans and specifications are repository records and are not published.
-- [ADR index](adr/0001-standalone-boundary.md) holds the twenty-eight architecture decision records, 0001 through 0028
+- [ADR index](adr/0001-standalone-boundary.md) holds the twenty-nine architecture decision records, 0001 through 0029
 </div>
 
 </div>

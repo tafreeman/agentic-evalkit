@@ -39,7 +39,7 @@ from agentic_evalkit.models import (
     SampleResult,
     SamplingPolicy,
 )
-from agentic_evalkit.reporters import RedactionPolicy
+from agentic_evalkit.redaction import RedactionPolicy
 
 _STARTED_AT = datetime(2026, 8, 4, 12, 0, 0, tzinfo=UTC)
 _FINISHED_AT = datetime(2026, 8, 4, 12, 5, 0, tzinfo=UTC)

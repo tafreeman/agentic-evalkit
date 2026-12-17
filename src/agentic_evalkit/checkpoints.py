@@ -16,7 +16,7 @@ from uuid import uuid4
 
 from agentic_evalkit.errors import DatasetIntegrityError, ManifestValidationError
 from agentic_evalkit.models import EvalRunResult, SampleResult
-from agentic_evalkit.reporters.base import DEFAULT_REDACTION_POLICY, apply_redaction
+from agentic_evalkit.redaction import DEFAULT_REDACTION_POLICY, apply_redaction
 
 if sys.platform == "win32":
     import msvcrt

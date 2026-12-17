@@ -33,7 +33,7 @@ from agentic_evalkit.models import (
     GradeStatus,
     NormalizedExecutionResult,
 )
-from agentic_evalkit.reporters.base import DEFAULT_REDACTION_POLICY
+from agentic_evalkit.redaction import DEFAULT_REDACTION_POLICY
 from agentic_evalkit.runner import _LARGE_OUTPUT_THRESHOLD_BYTES
 
 #: A secret-shaped substring matching ``DEFAULT_REDACTION_POLICY``'s

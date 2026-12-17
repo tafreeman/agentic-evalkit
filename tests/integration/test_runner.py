@@ -45,7 +45,7 @@ from agentic_evalkit.models import (
     SamplingPolicy,
     SourceRecord,
 )
-from agentic_evalkit.reporters.base import RedactionPolicy
+from agentic_evalkit.redaction import RedactionPolicy
 from agentic_evalkit.runner import _LARGE_OUTPUT_THRESHOLD_BYTES, EvalRunner
 
 if TYPE_CHECKING:

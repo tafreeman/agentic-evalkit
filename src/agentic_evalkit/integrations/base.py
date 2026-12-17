@@ -50,14 +50,14 @@ from agentic_evalkit.graders.calibration import (
 from agentic_evalkit.graders.calibration import (
     judge_authority as judge_authority,
 )
-from agentic_evalkit.reporters import apply_redaction
+from agentic_evalkit.redaction import apply_redaction
 
 if TYPE_CHECKING:
     from collections.abc import Coroutine
     from types import ModuleType
 
     from agentic_evalkit.models import EvalRunResult
-    from agentic_evalkit.reporters import RedactionPolicy
+    from agentic_evalkit.redaction import RedactionPolicy
 
 _T = TypeVar("_T")
 
@@ -115,7 +115,7 @@ def require_dependency(module_name: str, *, extra: str) -> ModuleType:
 def redact_for_export(run: EvalRunResult, policy: RedactionPolicy) -> EvalRunResult:
     """Scrub secrets out of ``run`` once, before any of it leaves this machine.
 
-    This is a thin wrapper over :func:`~agentic_evalkit.reporters.apply_redaction`
+    This is a thin wrapper over :func:`~agentic_evalkit.redaction.apply_redaction`
     and deliberately adds no behaviour of its own. It exists to be a *name*:
     one function that every export path calls exactly once, which a contract
     test can patch and count. Wrapping also keeps the guarantee honest in the
@@ -128,7 +128,7 @@ def redact_for_export(run: EvalRunResult, policy: RedactionPolicy) -> EvalRunRes
     already controls, so the library leaves the policy entirely to them. An
     exporter transmits to a shared server that colleagues, and often other
     teams, can read. So the exporters here default to
-    :data:`~agentic_evalkit.reporters.DEFAULT_REDACTION_POLICY` instead of to
+    :data:`~agentic_evalkit.redaction.DEFAULT_REDACTION_POLICY` instead of to
     no redaction, and a caller who genuinely wants raw output on the wire
     has to say so by passing ``RedactionPolicy()`` explicitly.
 

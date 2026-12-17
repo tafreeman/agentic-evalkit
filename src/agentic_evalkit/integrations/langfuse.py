@@ -37,7 +37,7 @@ from agentic_evalkit.integrations.base import (
     require_dependency,
 )
 from agentic_evalkit.models import GradeStatus
-from agentic_evalkit.reporters import DEFAULT_REDACTION_POLICY, redact_text
+from agentic_evalkit.redaction import DEFAULT_REDACTION_POLICY, redact_text
 from agentic_evalkit.stats import aggregate_run, comparability_snapshot
 
 if TYPE_CHECKING:
@@ -46,7 +46,7 @@ if TYPE_CHECKING:
 
     from agentic_evalkit.graders.calibration import CalibrationArtifact
     from agentic_evalkit.models import EvalRunResult, SampleResult
-    from agentic_evalkit.reporters import RedactionPolicy
+    from agentic_evalkit.redaction import RedactionPolicy
 
 __all__ = [
     "LangfuseClient",
@@ -272,7 +272,7 @@ def log_eval_run(
     one child observation per sample, each with its own score.
 
     Redaction is applied once, here, before anything is transmitted, and
-    defaults to :data:`~agentic_evalkit.reporters.DEFAULT_REDACTION_POLICY`
+    defaults to :data:`~agentic_evalkit.redaction.DEFAULT_REDACTION_POLICY`
     rather than to no redaction -- same reasoning as the MLflow bridge: the
     destination is a server other people can read. Pass ``RedactionPolicy()``
     to opt out deliberately.

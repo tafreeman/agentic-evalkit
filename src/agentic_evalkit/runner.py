@@ -27,7 +27,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import re
 from collections.abc import AsyncIterator, Callable, Mapping
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
@@ -69,11 +68,8 @@ from agentic_evalkit.models import (
     SourceRecord,
     is_output_spill_error_record,
 )
-from agentic_evalkit.reporters.base import (
-    DEFAULT_REDACTION_POLICY,
-    RedactionPolicy,
-    _resolve_redaction_policy,
-)
+from agentic_evalkit.redaction import DEFAULT_REDACTION_POLICY, RedactionPolicy, redact_text
+from agentic_evalkit.redaction.policy import resolve_redaction_policy
 
 if TYPE_CHECKING:
     from agentic_evalkit.artifacts import ArtifactStore
@@ -180,7 +176,7 @@ class EvalRunner:
         redaction_policy: The rules used to strip out anything that looks
             like a secret from output bytes before they're spilled to the
             artifact store (see ``_spill_large_output``). Defaults to
-            :data:`~agentic_evalkit.reporters.base.DEFAULT_REDACTION_POLICY`,
+            :data:`~agentic_evalkit.redaction.DEFAULT_REDACTION_POLICY`,
             so spilled artifacts are redacted automatically and a real run
             never accidentally writes a raw secret to disk. A caller can
             supply a custom ``RedactionPolicy`` to change which patterns
@@ -205,7 +201,7 @@ class EvalRunner:
         id_factory: IdFactory = _default_id_factory,
         redaction_policy: RedactionPolicy | None = DEFAULT_REDACTION_POLICY,
     ) -> None:
-        redaction_policy = _resolve_redaction_policy(redaction_policy, caller="EvalRunner")
+        redaction_policy = resolve_redaction_policy(redaction_policy, caller="EvalRunner")
         self._catalog = catalog
         self._adapters = dict(adapters)
         self._targets = dict(targets)
@@ -703,19 +699,16 @@ class EvalRunner:
 
         Mirrors the redact-then-truncate order (and truncation marker)
         ADR-0018 applies to judge candidate output: the runner's own
-        configured secret patterns are stripped first (reusing the same
-        ``_compiled_secret_patterns``/``_redact`` this module already uses
-        for spilling), then the message is bounded at
+        configured secret patterns are stripped first (through the same
+        :func:`~agentic_evalkit.redaction.redact_text` the spill uses), then
+        the message is bounded at
         ``_MAX_ERROR_MESSAGE_CHARS``. An exception message can echo target-
         or grader-controlled text, so it is never persisted raw. Takes
         ``BaseException`` rather than ``Exception`` because ``run()`` catches
         ``BaseException`` (a cancellation reaches this same path via
         ``_emit_run_failed``), not just ``Exception``.
         """
-        message = str(error)
-        patterns = self._compiled_secret_patterns()
-        if patterns:
-            message = _redact(message, patterns)
+        message = redact_text(str(error), self._redaction_policy)
         if len(message) > _MAX_ERROR_MESSAGE_CHARS:
             omitted = len(message) - _MAX_ERROR_MESSAGE_CHARS
             kept = message[:_MAX_ERROR_MESSAGE_CHARS]
@@ -914,7 +907,7 @@ class EvalRunner:
         alone here, redaction and all -- they're still part of the
         in-memory ``EvalRunResult``, and get redacted exactly once, later,
         at the point a report is actually generated, by
-        :func:`agentic_evalkit.reporters.base.apply_redaction` (design
+        :func:`agentic_evalkit.redaction.apply_redaction` (design
         §12). Redacting them here too, in addition to that later step,
         would be pointless duplicate work. But skipping redaction here
         entirely (and only ever doing it at the report stage) would mean
@@ -927,8 +920,7 @@ class EvalRunner:
         if execution.output is None:
             return execution
         original = str(execution.output)
-        patterns = self._compiled_secret_patterns()
-        candidate = _redact(original, patterns) if patterns else original
+        candidate = redact_text(original, self._redaction_policy)
         encoded = candidate.encode("utf-8")
         if len(encoded) <= _LARGE_OUTPUT_THRESHOLD_BYTES:
             return execution
@@ -968,34 +960,6 @@ class EvalRunner:
                 "artifacts": {**artifacts, OUTPUT_REF_KEY: ref.digest},
             }
         )
-
-    def _compiled_secret_patterns(self) -> tuple[re.Pattern[str], ...]:
-        """Compile ``self._redaction_policy.secret_patterns`` into regexes, or none at all.
-
-        Returns an empty tuple when a policy was given but its own
-        ``secret_patterns`` list happens to be empty (``RedactionPolicy()``
-        -- the supported way to opt out of spill redaction entirely). In
-        the normal case, though, the constructor's default value is
-        :data:`DEFAULT_REDACTION_POLICY`, which does have patterns defined
-        -- so ordinarily, this compiles and returns those.
-        """
-        return tuple(re.compile(pattern) for pattern in self._redaction_policy.secret_patterns)
-
-
-def _redact(value: str, patterns: tuple[re.Pattern[str], ...]) -> str:
-    """Replace every part of ``value`` matching any of ``patterns`` with the text ``[REDACTED]``.
-
-    This is a plain function that takes a string and returns a new string
-    -- it doesn't touch anything else. It deliberately does the same thing
-    as ``agentic_evalkit.reporters.base._redact_string``: since that's a
-    private helper this module isn't allowed to import directly, the same
-    substitution logic is duplicated here, built against the same
-    :class:`RedactionPolicy` rules.
-    """
-    redacted = value
-    for pattern in patterns:
-        redacted = pattern.sub("[REDACTED]", redacted)
-    return redacted
 
 
 def _summarize(sample_results: list[SampleResult]) -> RunSummary:

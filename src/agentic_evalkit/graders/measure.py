@@ -54,7 +54,7 @@ from agentic_evalkit.graders.judge import (
     prepare_candidate_output_text,
 )
 from agentic_evalkit.models.calibration import CalibrationLabel
-from agentic_evalkit.reporters.base import DEFAULT_REDACTION_POLICY, RedactionPolicy
+from agentic_evalkit.redaction import DEFAULT_REDACTION_POLICY, RedactionPolicy
 
 if TYPE_CHECKING:
     from collections.abc import Sequence

@@ -3,13 +3,16 @@
 from collections.abc import Mapping
 from types import MappingProxyType
 
-from agentic_evalkit.reporters.base import (
+# The redaction names are re-exported for backward compatibility: they lived
+# in this package until 0.5.0 and now live in agentic_evalkit.redaction
+# (ADR-0029). They are the same objects, not copies.
+from agentic_evalkit.redaction import (
     DEFAULT_REDACTION_POLICY,
     RedactionPolicy,
-    Reporter,
     apply_redaction,
     redact_text,
 )
+from agentic_evalkit.reporters.base import Reporter
 from agentic_evalkit.reporters.html import HtmlReporter
 from agentic_evalkit.reporters.json import JsonReporter
 from agentic_evalkit.reporters.jsonl import JsonlReporter
@@ -34,7 +37,9 @@ REPORTER_FORMATS: Mapping[str, type[Reporter]] = MappingProxyType(
 )
 
 #: The set of format names whose write path calls :func:`apply_redaction`
-#: (the secret-scrubbing pass) before writing the file to disk.
+#: (the secret-scrubbing pass, :mod:`agentic_evalkit.redaction`) before
+#: writing the file to disk. It stays here, next to :data:`REPORTER_FORMATS`,
+#: because registering a format is where the routing decision gets made.
 #:
 #: This list is written out by hand here, deliberately NOT computed from
 #: :data:`REPORTER_FORMATS` above (e.g. by just taking its keys). That's on
