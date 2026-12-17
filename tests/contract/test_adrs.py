@@ -75,7 +75,9 @@ ADR_DIR = Path("docs/adr")
 #: harness boundary -- pure detectors that audit a finished run for
 #: known-fix lookups, test edits and grader exploits; a flagged run
 #: grades UNAVAILABLE, never FAIL, and is wired only through a hard
-#: gate). Each prefix matches
+#: gate), and 0029 (redaction package boundary -- secret-scrubbing lives
+#: in its own package that depends only on the model kernel, and within
+#: the package only the CLI imports the report writers). Each prefix matches
 #: exactly one file under docs/adr/.
 REQUIRED_ADR_PREFIXES = (
     "0001",
@@ -106,6 +108,7 @@ REQUIRED_ADR_PREFIXES = (
     "0026",
     "0027",
     "0028",
+    "0029",
 )
 
 #: The six section headings every ADR must contain beyond its "## Status"
@@ -268,6 +271,7 @@ NUMBER_WORDS = {
     "twenty-six": 26,
     "twenty-seven": 27,
     "twenty-eight": 28,
+    "twenty-nine": 29,
 }
 
 

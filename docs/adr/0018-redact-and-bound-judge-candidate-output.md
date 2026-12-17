@@ -100,6 +100,14 @@ applied to `candidate_output` only:
    facts-about-not-content-of precedent `ArtifactRef.redacted: bool`
    already sets for spilled artifacts.
 
+**As amended 2026-12-17 (ADR-0029):** redaction moved out of
+`agentic_evalkit.reporters.base` into `agentic_evalkit.redaction`, and the
+judge's redact step now calls the shared public `redact_text` instead of
+re-implementing the substitution. The "reimplemented locally" note in
+item 1 and the first Alternative below are historical record. Which fields
+are redacted, the bound and its unit, the redact-then-truncate order, and
+the marker are unchanged.
+
 ## Alternatives
 
 1. **Reuse `EvalRunner`'s private `_redact`/`_compiled_secret_patterns`

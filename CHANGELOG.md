@@ -36,11 +36,26 @@ the `0.4.1` release on PyPI. Nothing is published under this version.
 
 ### Changed
 
+- Redaction moved out of the reporters package into its own
+  `agentic_evalkit.redaction` package (ADR-0029), which depends only on
+  `agentic_evalkit.models`. Import `RedactionPolicy`,
+  `DEFAULT_REDACTION_POLICY`, `apply_redaction` and `redact_text` from there.
+  `agentic_evalkit.reporters` and `agentic_evalkit.reporters.base` still export
+  the same four objects, so existing imports keep working. The private helpers
+  that moved (`_resolve_redaction_policy`, `_is_artifact_digest` and the
+  `_redact_*` sweep functions) are not aliased at the old path; the shared
+  policy normalizer is now `agentic_evalkit.redaction.policy.resolve_redaction_policy`.
+  The runner, the judge, HELM log capture and experiment error text call
+  `redact_text` instead of their own copies of the substitution; their output
+  is unchanged.
 - Added `hypothesis` to the dev group and property tests for `wilson_interval`,
   `clustered_interval` and `compare_runs` symmetry (test-only).
 
 ### Fixed
 
+- An experiment arm's recorded error text is redacted before it is cut to
+  4000 characters. It used to be cut first, so a secret straddling the cut
+  could leave an unredacted fragment in the arm's `state.json`.
 - Study metrics: a study record with an explicit `null` for `retry_count`,
   `fallback_count` or `numeric_absolute_error` (which the validator accepts)
   no longer raises `TypeError` during aggregation; it counts as not reported.
