@@ -50,15 +50,13 @@ truncate pipeline before it is placed on `JudgeRequest.candidate_output`,
 applied to `candidate_output` only:
 
 1. **Redact.** `JudgeGrader.__init__` gains a keyword-only
-   `redaction_policy: RedactionPolicy | None = DEFAULT_REDACTION_POLICY`
+   `redaction_policy: RedactionPolicy = DEFAULT_REDACTION_POLICY`
    parameter, using the same public `RedactionPolicy`/
    `DEFAULT_REDACTION_POLICY` contract from `agentic_evalkit.reporters.base`
    that `EvalRunner` already imports and applies at its own spill boundary.
    `RedactionPolicy()` (with empty `secret_patterns`) is the supported way to
-   opt out. `None` is also accepted, for backward compatibility, and behaves
-   identically, but is deprecated (emits a `DeprecationWarning` and is
-   normalized internally to `RedactionPolicy()`; deprecated since 0.4.0,
-   removed in 0.5.0).
+   opt out. `None` was the same opt-out until 0.5.0. It was deprecated in
+   0.4.0 and removed in 0.5.0, and passing it now raises `TypeError`.
    A new private method, `JudgeGrader._redact_candidate_output`, compiles
    `redaction_policy.secret_patterns` and substitutes matches with the same
    `"[REDACTED]"` marker `reporters.base` uses -- reimplemented locally
@@ -148,13 +146,13 @@ the marker are unchanged.
 ## Consequences
 
 - This is a default-ON behavior change, mirroring `EvalRunner`'s own
-  redaction-default-on posture (`redaction_policy: RedactionPolicy | None =
+  redaction-default-on posture (`redaction_policy: RedactionPolicy =
   DEFAULT_REDACTION_POLICY`), not a new posture for this codebase: any
   existing `JudgeGrader` caller now gets redaction and truncation
   automatically, unless it explicitly opts out with
   `redaction_policy=RedactionPolicy()` and/or
-  `max_candidate_output_chars=None`. (`redaction_policy=None` also opts out,
-  identically, but is deprecated -- see the Decision section.)
+  `max_candidate_output_chars=None`. (`redaction_policy=None` was removed in
+  0.5.0; see the Decision section.)
 - `JudgeRequest.candidate_output` may now differ from `execution.output`'s
   literal content. A `JudgeClient` implementer must not assume
   byte-for-byte fidelity between the two; `JudgeGrader`'s class docstring
@@ -172,8 +170,6 @@ the marker are unchanged.
   example, a debugging session where secrecy and cost are not concerns)
   must explicitly pass `redaction_policy=RedactionPolicy()` and
   `max_candidate_output_chars=None`; this is an opt-out, not the default.
-  (`redaction_policy=None` remains an accepted, deprecated spelling of the
-  same opt-out.)
 
 ## Validation
 

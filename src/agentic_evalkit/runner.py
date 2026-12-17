@@ -69,7 +69,6 @@ from agentic_evalkit.models import (
     is_output_spill_error_record,
 )
 from agentic_evalkit.redaction import DEFAULT_REDACTION_POLICY, RedactionPolicy, redact_text
-from agentic_evalkit.redaction.policy import resolve_redaction_policy
 
 if TYPE_CHECKING:
     from agentic_evalkit.artifacts import ArtifactStore
@@ -182,11 +181,8 @@ class EvalRunner:
             supply a custom ``RedactionPolicy`` to change which patterns
             count as secrets, or pass ``RedactionPolicy()`` with no patterns
             at all -- the single supported way to deliberately turn this
-            protection off. Passing ``None`` is still accepted for backward
-            compatibility and behaves identically (redaction fully
-            disabled), but is deprecated: it emits a ``DeprecationWarning``
-            and is normalized internally to ``RedactionPolicy()``. It ships
-            deprecated in 0.4.0; support for it will be removed in 0.5.0.
+            protection off. ``None`` was deprecated in 0.4.0 and removed in
+            0.5.0; passing it raises ``TypeError``.
     """
 
     def __init__(
@@ -199,9 +195,13 @@ class EvalRunner:
         artifact_store: ArtifactStore,
         clock: ClockFactory = _default_clock,
         id_factory: IdFactory = _default_id_factory,
-        redaction_policy: RedactionPolicy | None = DEFAULT_REDACTION_POLICY,
+        redaction_policy: RedactionPolicy = DEFAULT_REDACTION_POLICY,
     ) -> None:
-        redaction_policy = resolve_redaction_policy(redaction_policy, caller="EvalRunner")
+        if not isinstance(redaction_policy, RedactionPolicy):
+            raise TypeError(
+                "EvalRunner(redaction_policy=None) was removed in 0.5.0; "
+                "pass RedactionPolicy() to turn redaction off."
+            )
         self._catalog = catalog
         self._adapters = dict(adapters)
         self._targets = dict(targets)

@@ -103,7 +103,6 @@ from agentic_evalkit.graders.calibration import (
 from agentic_evalkit.models import EvalSample, GradeResult, GradeStatus, NormalizedExecutionResult
 from agentic_evalkit.models.base import FrozenModel
 from agentic_evalkit.redaction import DEFAULT_REDACTION_POLICY, RedactionPolicy, redact_text
-from agentic_evalkit.redaction.policy import resolve_redaction_policy
 
 # If the judge's response doesn't parse, we try again -- but only up to
 # this many extra times, so 3 judge calls total at most.
@@ -250,12 +249,9 @@ class JudgeGrader:
             :data:`~agentic_evalkit.redaction.DEFAULT_REDACTION_POLICY`,
             so secrets don't leak to a judge by accident. Pass
             ``RedactionPolicy()`` (an empty policy) to deliberately turn
-            this off -- the single supported opt-out. Passing ``None`` is
-            still accepted for backward compatibility and behaves
-            identically, but is deprecated: it emits a
-            ``DeprecationWarning`` and is normalized internally to
-            ``RedactionPolicy()``. It ships deprecated in 0.4.0; support for
-            it will be removed in 0.5.0.
+            this off -- the single supported opt-out. ``None`` was
+            deprecated in 0.4.0 and removed in 0.5.0; passing it raises
+            ``TypeError``.
         max_candidate_output_chars: The longest the AI's answer is allowed
             to be before we cut it short (with a marker showing it was cut)
             when sending it to the judge. Defaults to 8192 characters. Pass
@@ -287,10 +283,14 @@ class JudgeGrader:
         gate: bool,
         pass_score_threshold: float = 0.5,
         name: str = "judge@1",
-        redaction_policy: RedactionPolicy | None = DEFAULT_REDACTION_POLICY,
+        redaction_policy: RedactionPolicy = DEFAULT_REDACTION_POLICY,
         max_candidate_output_chars: int | None = DEFAULT_MAX_CANDIDATE_OUTPUT_CHARS,
     ) -> None:
-        redaction_policy = resolve_redaction_policy(redaction_policy, caller="JudgeGrader")
+        if not isinstance(redaction_policy, RedactionPolicy):
+            raise TypeError(
+                "JudgeGrader(redaction_policy=None) was removed in 0.5.0; "
+                "pass RedactionPolicy() to turn redaction off."
+            )
         self._judge = judge
         self._calibration = calibration
         self._gate = gate
