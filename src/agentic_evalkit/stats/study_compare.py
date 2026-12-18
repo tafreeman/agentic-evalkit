@@ -34,14 +34,19 @@ intervals for per-instance resource deltas.
 
 from __future__ import annotations
 
-import math
-import random
 from typing import TYPE_CHECKING, cast
 
 from agentic_evalkit._numeric import finite_float
 from agentic_evalkit.errors import IncompatibleRuns, ManifestValidationError
 from agentic_evalkit.models.execution import ExecutionStatus
 from agentic_evalkit.models.grades import GradeStatus
+from agentic_evalkit.stats.paired import (
+    bootstrap_interval,
+    index_run,
+    manifests_match,
+    mcnemar_exact_p,
+    paired_attempts,
+)
 from agentic_evalkit.stats.study import _study_record
 
 if TYPE_CHECKING:
@@ -58,9 +63,6 @@ STUDY_RESOURCE_METRICS: tuple[str, ...] = (
     "output_tokens",
     "cost_usd",
 )
-
-#: Manifest fields arms are allowed to differ in (everything else must match).
-_ARM_IDENTITY_FIELDS: set[str] = {"run_name", "target_name", "target_fingerprint"}
 
 
 def _incompatible(message: str) -> IncompatibleRuns:
@@ -100,41 +102,13 @@ def _metric_value(row: SampleResult, name: str) -> float | None:
     return numeric
 
 
-def _bootstrap_interval(deltas: list[float], *, seed: int, iterations: int) -> list[float]:
-    """Seeded paired-bootstrap 95% interval for the mean of ``deltas``."""
-    rng = random.Random(seed)  # noqa: S311 - reproducible statistical resampling
-    n = len(deltas)
-    boot = sorted(sum(rng.choices(deltas, k=n)) / n for _ in range(iterations))
-    return [boot[max(0, int(0.025 * iterations) - 1)], boot[int(0.975 * iterations) - 1]]
-
-
-def _mcnemar_exact_p(baseline_only: int, arm_only: int) -> float:
-    """Exact two-sided McNemar p-value on discordant paired outcomes."""
-    discordant = baseline_only + arm_only
-    if discordant == 0:
-        return 1.0
-    tail = sum(math.comb(discordant, k) for k in range(min(baseline_only, arm_only) + 1))
-    # ``2.0 **`` (float) rather than ``2 **``: typeshed types int**int as Any
-    # (negative exponents can yield float), which would trip warn_return_any.
-    return min(1.0, 2 * tail / 2.0**discordant)
-
-
-def _index_run(run: EvalRunResult) -> dict[tuple[str, int], SampleResult]:
-    """Index a run by (sample_id, attempt); duplicates are never comparable."""
-    index = {(row.sample.sample_id, row.execution.attempt): row for row in run.samples}
-    if len(index) != len(run.samples):
-        raise _incompatible("duplicate sample-attempt pairs within one arm")
-    return index
-
-
 def _check_arm_compatibility(baseline_name: str, runs: Mapping[str, EvalRunResult]) -> None:
     """Fail loudly unless every arm shares dataset and non-target provenance."""
     baseline = runs[baseline_name]
-    baseline_manifest = baseline.manifest.model_dump(exclude=_ARM_IDENTITY_FIELDS)
     for name, run in runs.items():
         if name == baseline_name:
             continue
-        if run.manifest.model_dump(exclude=_ARM_IDENTITY_FIELDS) != baseline_manifest:
+        if not manifests_match(baseline, run):
             raise _incompatible(
                 f"arm {name!r} differs from baseline in dataset, sampling, grader, "
                 "or other non-target configuration"
@@ -174,14 +148,13 @@ def _compare_pair(
     iterations: int,
 ) -> dict[str, object]:
     """Compare one arm against the baseline on paired study instances."""
-    baseline_index = _index_run(baseline)
-    arm_index = _index_run(arm)
+    baseline_index = index_run(baseline)
+    arm_index = index_run(arm)
     if set(baseline_index) != set(arm_index):
         raise _incompatible(
             f"arm {arm_name!r} does not contain the same sample-attempt identities as the baseline"
         )
     attempts_per_instance = baseline.manifest.attempts
-    identifiers = sorted({key[0] for key in baseline_index})
 
     outcomes: list[tuple[bool, bool]] = []
     excluded_instances = 0
@@ -193,14 +166,7 @@ def _compare_pair(
     }
     metric_excluded: dict[str, int] = dict.fromkeys(STUDY_RESOURCE_METRICS, 0)
 
-    for identifier in identifiers:
-        pairs = [
-            (
-                baseline_index.get((identifier, attempt)),
-                arm_index.get((identifier, attempt)),
-            )
-            for attempt in range(1, attempts_per_instance + 1)
-        ]
+    for _identifier, pairs in paired_attempts(baseline_index, arm_index, attempts_per_instance):
         pairable = True
         legitimate_baseline: list[bool] = []
         legitimate_arm: list[bool] = []
@@ -266,7 +232,7 @@ def _compare_pair(
             "baseline_mean": sum(b for b, _ in totals) / len(totals),
             "arm_mean": sum(a for _, a in totals) / len(totals),
             "mean_delta_arm_minus_baseline": sum(values) / len(values),
-            "bootstrap_95_interval": _bootstrap_interval(
+            "bootstrap_95_interval": bootstrap_interval(
                 values, seed=seed + 1, iterations=iterations
             ),
         }
@@ -280,10 +246,10 @@ def _compare_pair(
         "baseline_legitimate_rate": sum(b for b, _ in outcomes) / n,
         "arm_legitimate_rate": sum(a for _, a in outcomes) / n,
         "delta_arm_minus_baseline": sum(deltas) / n,
-        "bootstrap_95_interval": _bootstrap_interval(deltas, seed=seed, iterations=iterations),
+        "bootstrap_95_interval": bootstrap_interval(deltas, seed=seed, iterations=iterations),
         "baseline_only": baseline_only,
         "arm_only": arm_only,
-        "mcnemar_exact_p": _mcnemar_exact_p(baseline_only, arm_only),
+        "mcnemar_exact_p": mcnemar_exact_p(baseline_only, arm_only),
         "resources": resources,
     }
 
@@ -310,7 +276,9 @@ def compare_study_runs(
         outcome comparison per non-baseline arm (paired legitimate-outcome
         rates, delta, bootstrap interval, exact McNemar p-value, discordant
         counts), and per-arm paired resource comparisons with explicit
-        coverage counts.
+        coverage counts. Each arm's p-value is unadjusted for comparing
+        several arms to one baseline; correct them yourself (for example
+        with Holm) before reading any one as significant.
 
     Raises:
         IncompatibleRuns: If fewer than two arms are given, the baseline is
