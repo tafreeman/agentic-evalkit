@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING
 
 from pydantic import ValidationError
 
-from agentic_evalkit import __version__
+from agentic_evalkit._version import __version__
 from agentic_evalkit.errors import ManifestValidationError
 from agentic_evalkit.integrity.diff_guard import guard_patch, split_lines
 from agentic_evalkit.integrity.flags import make_flag, redact

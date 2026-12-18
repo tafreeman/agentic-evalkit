@@ -1,21 +1,18 @@
 """Declarative projection of local or hosted rows into evaluation samples."""
 
-from typing import Annotated
-
-from pydantic import Field, JsonValue
+from pydantic import JsonValue
 
 from agentic_evalkit.errors import DatasetSchemaMismatch
 from agentic_evalkit.models import EvalSample, GraderSpec, SourceRecord
-from agentic_evalkit.models.base import FrozenModel
+from agentic_evalkit.models.field_map import FieldMapConfig, FieldPath, PathPart
 
-PathPart = str | Annotated[int, Field(ge=0)]
-FieldPath = tuple[PathPart, ...]
-
-
-class FieldMapConfig(FrozenModel):
-    sample_id: FieldPath | None = None
-    input: dict[str, FieldPath] = Field(min_length=1)
-    reference: FieldPath
+__all__ = [
+    "FieldMapAdapter",
+    "FieldMapConfig",
+    "FieldPath",
+    "PathPart",
+    "select_path",
+]
 
 
 def select_path(value: JsonValue, path: FieldPath) -> JsonValue:

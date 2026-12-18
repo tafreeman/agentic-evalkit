@@ -12,13 +12,10 @@ each with its own curated list of exported names. See the "Python API"
 section of README.md for a short usage example.
 """
 
-from importlib.metadata import version
-
+from agentic_evalkit._version import __version__
 from agentic_evalkit.models import DatasetRef, EvalRunManifest
 from agentic_evalkit.runner import EvalRunner
 from agentic_evalkit.targets import CallableTarget, ExecutionTarget
-
-__version__ = version("agentic-evalkit")
 
 __all__ = [
     "CallableTarget",
