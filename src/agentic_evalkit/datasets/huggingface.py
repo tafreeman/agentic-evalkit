@@ -920,6 +920,15 @@ def _select_config_and_split(ref: DatasetRef, splits: list[dict[str, Any]]) -> t
     if len(candidates) == 1 or (len(unique_configs) == 1 and len(unique_splits) == 1):
         return candidates[0]
 
+    if not candidates:
+        raise DatasetConfigRequired(
+            message=(
+                f"{ref.dataset_id} has no config/split combination matching "
+                f"config={ref.config!r} split={ref.split!r}"
+            ),
+            context={"dataset_id": ref.dataset_id, "available": available},
+        )
+
     raise DatasetConfigRequired(
         message=(
             f"{ref.dataset_id} has multiple config/split combinations and none could be "
