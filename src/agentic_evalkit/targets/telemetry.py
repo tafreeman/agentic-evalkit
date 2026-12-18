@@ -141,6 +141,84 @@ def _parse(record: Mapping[str, Any]) -> _CallFacts:
     )
 
 
+def _check_rates(input_rate: float | None, output_rate: float | None) -> None:
+    if (input_rate is None) != (output_rate is None):
+        raise ValueError("input_rate and output_rate must be supplied together or not at all")
+    for name, rate in (("input_rate", input_rate), ("output_rate", output_rate)):
+        if rate is not None and _finite_nonnegative(rate) is None:
+            raise ValueError(f"{name} must be a finite nonnegative number")
+
+
+def _totals(
+    total: int, with_input: list[int], with_output: list[int], durations: list[float]
+) -> dict[str, Any]:
+    """Token and latency totals, each only when EVERY call reported it.
+
+    A partial sum would read as the whole sample's consumption while
+    silently omitting unmeasured calls.
+    """
+    totals: dict[str, Any] = {}
+    if total and len(with_input) == total:
+        totals["input_tokens"] = sum(with_input)
+    if total and len(with_output) == total:
+        totals["output_tokens"] = sum(with_output)
+    if total and len(durations) == total:
+        totals["latency_ms"] = _finite_total(sum(durations), "latency_ms")
+    return totals
+
+
+def _cost(
+    total: int,
+    with_input: list[int],
+    with_output: list[int],
+    input_rate: float | None,
+    output_rate: float | None,
+) -> float | None:
+    """Token cost, only when rates are given and every call reported both token counts."""
+    if (
+        input_rate is None
+        or output_rate is None
+        or not total
+        or len(with_input) != total
+        or len(with_output) != total
+    ):
+        return None
+    try:
+        cost = sum(with_input) * input_rate + sum(with_output) * output_rate
+    except OverflowError:
+        cost = math.inf
+    return _finite_total(cost, "cost_usd")
+
+
+def _reported(calls: list[_CallFacts]) -> tuple[list[int], list[int], list[float]]:
+    """The input tokens, output tokens and durations that calls reported."""
+    with_input = [c.input_tokens for c in calls if c.input_tokens is not None]
+    with_output = [c.output_tokens for c in calls if c.output_tokens is not None]
+    durations = [c.duration_ms for c in calls if c.duration_ms is not None]
+    return with_input, with_output, durations
+
+
+def _models(calls: list[_CallFacts]) -> tuple[list[str], int]:
+    """Distinct models in first-seen order, and how many calls had none."""
+    models = list(dict.fromkeys(c.model for c in calls if c.model is not None))
+    return models, sum(1 for c in calls if c.model is None)
+
+
+def _model_name(models: list[str], unattributed: int) -> str | None:
+    """The one model that served every call, or ``None``.
+
+    A fallback chain that crossed models is reported under coverage instead
+    of being flattened into a lie.
+    """
+    return models[0] if len(models) == 1 and not unattributed else None
+
+
+def _trace_refs(calls: list[_CallFacts]) -> list[str]:
+    refs = [f"call:{c.call_id}" for c in calls]
+    refs.extend(f"attempt:{attempt_id}" for c in calls for attempt_id in c.attempt_ids)
+    return refs
+
+
 def envelope_from_records(
     records: list[Mapping[str, Any]],
     *,
@@ -174,51 +252,22 @@ def envelope_from_records(
             supplied, if a rate is not a finite nonnegative number, or if the
             summed latency or cost is not finite.
     """
-    if (input_rate is None) != (output_rate is None):
-        raise ValueError("input_rate and output_rate must be supplied together or not at all")
-    for name, rate in (("input_rate", input_rate), ("output_rate", output_rate)):
-        if rate is not None and _finite_nonnegative(rate) is None:
-            raise ValueError(f"{name} must be a finite nonnegative number")
-
+    _check_rates(input_rate, output_rate)
     calls = [_parse(record) for record in records]
     total = len(calls)
-    with_input = [c.input_tokens for c in calls if c.input_tokens is not None]
-    with_output = [c.output_tokens for c in calls if c.output_tokens is not None]
-    durations = [c.duration_ms for c in calls if c.duration_ms is not None]
+    with_input, with_output, durations = _reported(calls)
 
-    envelope: dict[str, Any] = {}
-    # Token and latency totals only when EVERY call reported — a partial sum
-    # would read as the whole sample's consumption while silently omitting
-    # unmeasured calls.
-    if total and len(with_input) == total:
-        envelope["input_tokens"] = sum(with_input)
-    if total and len(with_output) == total:
-        envelope["output_tokens"] = sum(with_output)
-    if total and len(durations) == total:
-        envelope["latency_ms"] = _finite_total(sum(durations), "latency_ms")
-    if (
-        input_rate is not None
-        and output_rate is not None
-        and total
-        and len(with_input) == total
-        and len(with_output) == total
-    ):
-        try:
-            cost = sum(with_input) * input_rate + sum(with_output) * output_rate
-        except OverflowError:
-            cost = math.inf
-        envelope["cost_usd"] = _finite_total(cost, "cost_usd")
+    envelope: dict[str, Any] = _totals(total, with_input, with_output, durations)
+    cost = _cost(total, with_input, with_output, input_rate, output_rate)
+    if cost is not None:
+        envelope["cost_usd"] = cost
 
-    # Distinct models in first-seen order. A single string only when one
-    # model served the whole sample; a fallback chain that crossed models is
-    # reported under coverage instead of being flattened into a lie.
-    models = list(dict.fromkeys(c.model for c in calls if c.model is not None))
-    unattributed = sum(1 for c in calls if c.model is None)
-    if len(models) == 1 and not unattributed:
-        envelope["model_name"] = models[0]
+    models, unattributed = _models(calls)
+    model_name = _model_name(models, unattributed)
+    if model_name is not None:
+        envelope["model_name"] = model_name
 
-    trace_refs = [f"call:{c.call_id}" for c in calls]
-    trace_refs.extend(f"attempt:{attempt_id}" for c in calls for attempt_id in c.attempt_ids)
+    trace_refs = _trace_refs(calls)
     if trace_refs:
         envelope["trace_refs"] = trace_refs
 
