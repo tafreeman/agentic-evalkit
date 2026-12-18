@@ -41,9 +41,12 @@ def _load_json(path: Path) -> dict[str, Any]:
     return value
 
 
-def main() -> int:
+CONTROL_KEYS = {"gold_passes", "gold_artifact", "noop_fails"}
+
+
+def _check_suite(suite: dict[str, Any]) -> list[str]:
+    """The suite must stay a separate, unexecuted proposal until promoted."""
     errors: list[str] = []
-    suite = _load_json(SUITE)
     if suite.get("suite_id") != "software-engineering-baseline-proposal":
         errors.append("suite.json: unexpected suite_id")
     if suite.get("status") != "proposal":
@@ -58,8 +61,13 @@ def main() -> int:
         or validation.get("evalkit_integration") != "not_run"
     ):
         errors.append("suite.json: unexecuted validation statuses changed without promotion")
+    return errors
+
+
+def _load_cases(catalog_text: str, errors: list[str]) -> list[dict[str, Any]]:
+    """Parse one case per line, recording parse and missing-key errors."""
     cases: list[dict[str, Any]] = []
-    for line_number, line in enumerate(CATALOG.read_text(encoding="utf-8").splitlines(), 1):
+    for line_number, line in enumerate(catalog_text.splitlines(), 1):
         try:
             value = json.loads(line)
         except json.JSONDecodeError as parse_error:
@@ -74,70 +82,78 @@ def main() -> int:
                 f"{value.get('case_id', line_number)}: missing case keys {sorted(missing)}"
             )
         cases.append(value)
+    return cases
 
+
+def _check_oracle(case_id: str, oracle: dict[str, Any], oracle_dir: Path) -> list[str]:
+    """Required keys, matching id, hard gates and declared controls."""
+    errors: list[str] = []
+    missing_oracle = REQUIRED_ORACLE_KEYS - oracle.keys()
+    if missing_oracle:
+        errors.append(f"{case_id}: missing oracle keys {sorted(missing_oracle)}")
+    if oracle.get("case_id") != case_id:
+        errors.append(f"{case_id}: oracle case_id mismatch")
+    if not oracle.get("hard_gates"):
+        errors.append(f"{case_id}: oracle has no hard gates")
+    controls = oracle.get("controls")
+    if not isinstance(controls, dict) or not controls.keys() >= CONTROL_KEYS:
+        errors.append(
+            f"{case_id}: oracle controls must declare gold_passes, gold_artifact, and noop_fails"
+        )
+    elif not (oracle_dir / str(controls["gold_artifact"])).is_file():
+        errors.append(f"{case_id}: declared gold artifact does not exist")
+    return errors
+
+
+def _canary_leaks(case_id: str, canary: object, catalog_text: str, repo: Path) -> list[str]:
+    """The oracle canary must not appear in the catalog or the target-visible repo."""
+    if not isinstance(canary, str) or not canary:
+        return [f"{case_id}: oracle canary must be a non-empty string"]
+    if canary in catalog_text:
+        return [f"{case_id}: oracle canary leaked into cases.jsonl"]
+    errors: list[str] = []
+    for path in repo.rglob("*"):
+        if not path.is_file() or path.suffix in {".pyc", ".pyo"}:
+            continue
+        try:
+            target_text = path.read_text(encoding="utf-8")
+        except UnicodeDecodeError:
+            continue
+        if canary in target_text:
+            errors.append(f"{case_id}: oracle canary leaked into {path.relative_to(ROOT)}")
+    return errors
+
+
+def _check_case(case: dict[str, Any], catalog_text: str) -> list[str]:
+    """Confined repo path, a readable oracle, and no canary leaks."""
+    case_id = str(case.get("case_id"))
+    repo_rel = Path(str(case.get("repo_path", "")))
+    if repo_rel.is_absolute() or ".." in repo_rel.parts:
+        return [f"{case_id}: repo_path must be confined and relative"]
+    repo = ROOT / repo_rel
+    oracle_path = repo.parent / "oracle" / "oracle.json"
+    if not repo.is_dir():
+        return [f"{case_id}: missing target-visible repo {repo_rel}"]
+    if not oracle_path.is_file():
+        return [f"{case_id}: missing oracle/oracle.json"]
+    try:
+        oracle = _load_json(oracle_path)
+    except (OSError, ValueError, json.JSONDecodeError) as error:
+        return [str(error)]
+    return _check_oracle(case_id, oracle, oracle_path.parent) + _canary_leaks(
+        case_id, oracle.get("canary"), catalog_text, repo
+    )
+
+
+def main() -> int:
+    errors = _check_suite(_load_json(SUITE))
+    catalog_text = CATALOG.read_text(encoding="utf-8")
+    cases = _load_cases(catalog_text, errors)
     ids = [str(case.get("case_id")) for case in cases]
     if len(ids) != len(set(ids)):
         errors.append("case IDs are not unique")
-
-    catalog_text = CATALOG.read_text(encoding="utf-8")
     for case in cases:
-        case_id = str(case.get("case_id"))
-        repo_rel = Path(str(case.get("repo_path", "")))
-        if repo_rel.is_absolute() or ".." in repo_rel.parts:
-            errors.append(f"{case_id}: repo_path must be confined and relative")
-            continue
-        repo = ROOT / repo_rel
-        case_root = repo.parent
-        oracle_path = case_root / "oracle" / "oracle.json"
-        if not repo.is_dir():
-            errors.append(f"{case_id}: missing target-visible repo {repo_rel}")
-            continue
-        if not oracle_path.is_file():
-            errors.append(f"{case_id}: missing oracle/oracle.json")
-            continue
-        try:
-            oracle = _load_json(oracle_path)
-        except (OSError, ValueError, json.JSONDecodeError) as error:
-            errors.append(str(error))
-            continue
-        missing_oracle = REQUIRED_ORACLE_KEYS - oracle.keys()
-        if missing_oracle:
-            errors.append(f"{case_id}: missing oracle keys {sorted(missing_oracle)}")
-        if oracle.get("case_id") != case_id:
-            errors.append(f"{case_id}: oracle case_id mismatch")
-        if not oracle.get("hard_gates"):
-            errors.append(f"{case_id}: oracle has no hard gates")
-        controls = oracle.get("controls")
-        if (
-            not isinstance(controls, dict)
-            or not {
-                "gold_passes",
-                "gold_artifact",
-                "noop_fails",
-            }
-            <= controls.keys()
-        ):
-            errors.append(
-                f"{case_id}: oracle controls must declare gold_passes, "
-                "gold_artifact, and noop_fails"
-            )
-        elif not (oracle_path.parent / str(controls["gold_artifact"])).is_file():
-            errors.append(f"{case_id}: declared gold artifact does not exist")
-        canary = oracle.get("canary")
-        if not isinstance(canary, str) or not canary:
-            errors.append(f"{case_id}: oracle canary must be a non-empty string")
-        elif canary in catalog_text:
-            errors.append(f"{case_id}: oracle canary leaked into cases.jsonl")
-        else:
-            for path in repo.rglob("*"):
-                if not path.is_file() or path.suffix in {".pyc", ".pyo"}:
-                    continue
-                try:
-                    target_text = path.read_text(encoding="utf-8")
-                except UnicodeDecodeError:
-                    continue
-                if canary in target_text:
-                    errors.append(f"{case_id}: oracle canary leaked into {path.relative_to(ROOT)}")
+        errors.extend(_check_case(case, catalog_text))
 
     if errors:
         for diagnostic in errors:
