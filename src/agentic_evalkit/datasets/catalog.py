@@ -106,7 +106,7 @@ from agentic_evalkit.models import DatasetRef, ResolvedDataset, SamplePage, Sear
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Mapping
 
-    from agentic_evalkit.datasets.base import DatasetProvider
+    from agentic_evalkit.ports.datasets import DatasetProvider
 
 __all__ = ["DatasetCatalog"]
 

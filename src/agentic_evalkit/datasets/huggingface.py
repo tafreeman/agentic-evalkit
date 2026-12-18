@@ -63,7 +63,6 @@ from huggingface_hub import HfApi
 
 from agentic_evalkit._hashing import sha256_digest
 from agentic_evalkit.datasets._serialization import canonical_row_digest
-from agentic_evalkit.datasets.base import ProviderHealth
 from agentic_evalkit.errors import (
     AgenticEvalkitError,
     DatasetAccessDenied,
@@ -82,6 +81,7 @@ from agentic_evalkit.models import (
     SearchPage,
     SourceRecord,
 )
+from agentic_evalkit.ports.datasets import ProviderHealth
 
 if TYPE_CHECKING:
     from types import TracebackType

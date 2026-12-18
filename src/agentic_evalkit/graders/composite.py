@@ -25,7 +25,6 @@ from typing import Any, cast
 
 from pydantic import TypeAdapter, ValidationError
 
-from agentic_evalkit.graders.base import Grader
 from agentic_evalkit.models import (
     EvalSample,
     ExecutionStatus,
@@ -33,6 +32,7 @@ from agentic_evalkit.models import (
     GradeStatus,
     NormalizedExecutionResult,
 )
+from agentic_evalkit.ports.graders import Grader
 
 # Statuses meaning "this component didn't produce a definitive grade" --
 # as opposed to a clear pass or fail. A component whose status is one of

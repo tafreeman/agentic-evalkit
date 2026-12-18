@@ -113,10 +113,10 @@ if TYPE_CHECKING:
 
     from pydantic import JsonValue as ModelJsonValue
 
-    from agentic_evalkit.benchmarks.base import BenchmarkAdapter
     from agentic_evalkit.datasets.catalog import DatasetCatalog
-    from agentic_evalkit.graders.base import Grader
-    from agentic_evalkit.targets.base import ExecutionTarget
+    from agentic_evalkit.ports.benchmarks import BenchmarkAdapter
+    from agentic_evalkit.ports.graders import Grader
+    from agentic_evalkit.ports.targets import ExecutionTarget
 
 __all__ = ["build_target_for_document", "init", "run", "validate", "write_canonical_report"]
 

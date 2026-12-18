@@ -10,9 +10,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from agentic_evalkit.benchmarks.base import BenchmarkAdapter
 from agentic_evalkit.errors import ManifestValidationError
-from agentic_evalkit.graders.base import Grader
+from agentic_evalkit.ports.benchmarks import BenchmarkAdapter
+from agentic_evalkit.ports.graders import Grader
 
 if TYPE_CHECKING:
     from agentic_evalkit.manifest import ComponentFactoryConfig

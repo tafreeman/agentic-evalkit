@@ -25,7 +25,7 @@ from agentic_evalkit.graders.composite import CompositeGrader, WeightedGrader
 from agentic_evalkit.models import EvalSample, GradeResult, GradeStatus, NormalizedExecutionResult
 
 if TYPE_CHECKING:
-    from agentic_evalkit.graders.base import Grader
+    from agentic_evalkit.ports.graders import Grader
 
 _KEPT = frozenset({GradeStatus.PASS, GradeStatus.ERROR})
 

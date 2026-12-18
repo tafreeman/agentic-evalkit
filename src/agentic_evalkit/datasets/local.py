@@ -29,7 +29,6 @@ import yaml
 
 from agentic_evalkit._hashing import sha256_digest
 from agentic_evalkit.datasets._serialization import canonical_row_digest
-from agentic_evalkit.datasets.base import ProviderHealth
 from agentic_evalkit.errors import DatasetIntegrityError, DatasetSchemaMismatch
 from agentic_evalkit.models import (
     DatasetRef,
@@ -38,6 +37,7 @@ from agentic_evalkit.models import (
     SearchPage,
     SourceRecord,
 )
+from agentic_evalkit.ports.datasets import ProviderHealth
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Mapping

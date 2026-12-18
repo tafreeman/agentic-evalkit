@@ -74,9 +74,9 @@ if TYPE_CHECKING:
 
     from pydantic import JsonValue
 
-    from agentic_evalkit.graders.base import Grader
     from agentic_evalkit.graders.calibration import CalibrationArtifact
     from agentic_evalkit.models import GradeResult
+    from agentic_evalkit.ports.graders import Grader
     from agentic_evalkit.redaction import RedactionPolicy
     from agentic_evalkit.stats import ComparisonResult
 

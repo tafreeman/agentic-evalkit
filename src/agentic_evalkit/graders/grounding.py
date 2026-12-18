@@ -66,7 +66,6 @@ from typing import Any, NamedTuple
 
 from pydantic import ValidationError
 
-from agentic_evalkit.graders.base import Grader
 from agentic_evalkit.graders.composite import CompositeGrader, WeightedGrader
 from agentic_evalkit.graders.contamination import find_canary_leaks, normalize_for_containment
 from agentic_evalkit.graders.judge import (
@@ -85,6 +84,7 @@ from agentic_evalkit.models import (
     NormalizedExecutionResult,
 )
 from agentic_evalkit.models.grounding import GroundedAnswer, GroundingCheck
+from agentic_evalkit.ports.graders import Grader
 
 __all__ = [
     "GRADING_SCOPE",
