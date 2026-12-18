@@ -1,0 +1,165 @@
+{
+  "exclude": [
+    "**/node_modules/**",
+    "**/dist/**",
+    "**/build/**",
+    "**/coverage/**",
+    "**/*.d.ts",
+    "**/.venv/**",
+    "**/venv/**",
+    "**/site-packages/**",
+    "**/__pycache__/**",
+    "**/.pytest_cache/**",
+    "**/.git/**",
+    "**/_archive/**",
+    ".claude/**",
+    ".archify/**",
+    "_bmad/**",
+    "_bmad-output/**",
+    ".bmad-loop/**",
+    "runs/**",
+    "output/**",
+    "artifacts/**",
+    "site/**"
+  ],
+  "modules": {
+    "groups": {
+      "kernel": [
+        "src/agentic_evalkit/models/**",
+        "src/agentic_evalkit/redaction/**",
+        "src/agentic_evalkit/ports/**",
+        "src/agentic_evalkit/errors.py",
+        "src/agentic_evalkit/_hashing.py",
+        "src/agentic_evalkit/_numeric.py",
+        "src/agentic_evalkit/_version.py",
+        "src/agentic_evalkit/events.py",
+        "src/agentic_evalkit/artifacts.py",
+        "src/agentic_evalkit/provenance.py"
+      ],
+      "domain": [
+        "src/agentic_evalkit/graders/**",
+        "src/agentic_evalkit/stats/**",
+        "src/agentic_evalkit/integrity/**"
+      ],
+      "adapters": [
+        "src/agentic_evalkit/targets/**",
+        "src/agentic_evalkit/datasets/**",
+        "src/agentic_evalkit/benchmarks/**",
+        "src/agentic_evalkit/reporters/**",
+        "src/agentic_evalkit/integrations/**",
+        "src/agentic_evalkit/examples/**"
+      ],
+      "orchestration": [
+        "src/agentic_evalkit/runner.py",
+        "src/agentic_evalkit/components.py",
+        "src/agentic_evalkit/manifest.py",
+        "src/agentic_evalkit/checkpoints.py",
+        "src/agentic_evalkit/helm.py",
+        "src/agentic_evalkit/experiment.py"
+      ],
+      "entry": [
+        "src/agentic_evalkit/cli/**",
+        "src/agentic_evalkit/__init__.py"
+      ],
+      "consumers": [
+        "examples/**",
+        "scripts/**"
+      ]
+    }
+  },
+  "boundaries": {
+    "layers": {
+      "kernel": [
+        "src/agentic_evalkit/models/**",
+        "src/agentic_evalkit/redaction/**",
+        "src/agentic_evalkit/ports/**",
+        "src/agentic_evalkit/errors.py",
+        "src/agentic_evalkit/_hashing.py",
+        "src/agentic_evalkit/_numeric.py",
+        "src/agentic_evalkit/_version.py",
+        "src/agentic_evalkit/events.py",
+        "src/agentic_evalkit/artifacts.py",
+        "src/agentic_evalkit/provenance.py"
+      ],
+      "domain": [
+        "src/agentic_evalkit/graders/**",
+        "src/agentic_evalkit/stats/**",
+        "src/agentic_evalkit/integrity/**"
+      ],
+      "adapters": [
+        "src/agentic_evalkit/targets/**",
+        "src/agentic_evalkit/datasets/**",
+        "src/agentic_evalkit/benchmarks/**",
+        "src/agentic_evalkit/reporters/**",
+        "src/agentic_evalkit/integrations/**",
+        "src/agentic_evalkit/examples/**"
+      ],
+      "orchestration": [
+        "src/agentic_evalkit/runner.py",
+        "src/agentic_evalkit/components.py",
+        "src/agentic_evalkit/manifest.py",
+        "src/agentic_evalkit/checkpoints.py",
+        "src/agentic_evalkit/helm.py",
+        "src/agentic_evalkit/experiment.py"
+      ],
+      "entry": [
+        "src/agentic_evalkit/cli/**",
+        "src/agentic_evalkit/__init__.py"
+      ],
+      "consumers": [
+        "examples/**",
+        "scripts/**"
+      ]
+    },
+    "rules": [
+      {
+        "from": "kernel",
+        "allow": [],
+        "reason": "the kernel (wire models, redaction, errors, hashing, protocol ports) imports nothing above it"
+      },
+      {
+        "from": "domain",
+        "allow": [
+          "kernel"
+        ],
+        "reason": "graders, statistics and integrity checks depend only on the kernel, never on concrete adapters, the runner or the CLI"
+      },
+      {
+        "from": "adapters",
+        "allow": [
+          "kernel",
+          "domain"
+        ],
+        "reason": "adapters implement kernel ports and may reuse domain logic, but never import the orchestrator or CLI"
+      },
+      {
+        "from": "orchestration",
+        "allow": [
+          "kernel"
+        ],
+        "reason": "the runner is handed its components (ADR-0001/AGENTS.md: EvalRunner constructs nothing) so it sees only kernel ports"
+      },
+      {
+        "from": "entry",
+        "allow": [
+          "orchestration",
+          "adapters",
+          "domain",
+          "kernel"
+        ],
+        "reason": "the CLI and package facade wire everything; nothing below imports them"
+      },
+      {
+        "from": "consumers",
+        "allow": [
+          "entry",
+          "orchestration",
+          "adapters",
+          "domain",
+          "kernel"
+        ],
+        "reason": "examples and report scripts use the public package"
+      }
+    ]
+  }
+}
