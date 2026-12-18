@@ -56,8 +56,8 @@ from typing import TYPE_CHECKING
 
 from pydantic import JsonValue
 
-from agentic_evalkit.benchmarks.harness import HarnessRequest, HarnessResult, HarnessStatus
 from agentic_evalkit.benchmarks.swebench import SweBenchVerifiedAdapter
+from agentic_evalkit.ports.harness import HarnessRequest, HarnessResult, HarnessStatus
 
 if TYPE_CHECKING:
     from agentic_evalkit.models import EvalSample, NormalizedExecutionResult

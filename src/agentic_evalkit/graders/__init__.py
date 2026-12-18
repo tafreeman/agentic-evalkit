@@ -7,7 +7,6 @@ grounded-citation grader that checks an answer's citations are real and
 faithful to their source.
 """
 
-from agentic_evalkit.graders.base import Grader
 from agentic_evalkit.graders.composite import CompositeGrader, SchemaGrader, WeightedGrader
 from agentic_evalkit.graders.contamination import (
     canary_leak_evidence,
@@ -33,6 +32,7 @@ from agentic_evalkit.graders.judge import (
     JudgeResponseStatus,
 )
 from agentic_evalkit.graders.rubric import Rubric, RubricCriterion
+from agentic_evalkit.ports.graders import Grader
 
 __all__ = [
     "GRADING_SCOPE",

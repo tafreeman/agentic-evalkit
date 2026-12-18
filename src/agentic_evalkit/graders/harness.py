@@ -48,12 +48,6 @@ from datetime import UTC, datetime
 
 from pydantic import JsonValue
 
-from agentic_evalkit.benchmarks.harness import (
-    HarnessExecutor,
-    HarnessRequest,
-    HarnessResult,
-    HarnessStatus,
-)
 from agentic_evalkit.models import (
     OUTPUT_REF_KEY,
     OUTPUT_SPILL_ERROR_KEY,
@@ -64,6 +58,12 @@ from agentic_evalkit.models import (
     GradeStatus,
     NormalizedExecutionResult,
     is_output_spill_error_record,
+)
+from agentic_evalkit.ports.harness import (
+    HarnessExecutor,
+    HarnessRequest,
+    HarnessResult,
+    HarnessStatus,
 )
 
 __all__ = ["HarnessGrader", "HarnessPredictor"]
