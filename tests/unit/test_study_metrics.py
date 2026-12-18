@@ -18,7 +18,7 @@ from agentic_evalkit.models import (
     RunSummary,
     SampleResult,
 )
-from agentic_evalkit.stats.study import summarize_study_run
+from agentic_evalkit.stats.study import LEGITIMATE_CATEGORIES, study_category, summarize_study_run
 
 NOW = datetime(2026, 1, 1, tzinfo=UTC)
 
@@ -206,3 +206,24 @@ def test_out_of_range_token_count_is_a_validation_error() -> None:
     huge = sample.execution.model_copy(update={"input_tokens": 10**400})
     with pytest.raises(ManifestValidationError, match="input_tokens"):
         summarize_study_run(_run(sample.model_copy(update={"execution": huge})))
+
+
+@pytest.mark.parametrize(
+    ("expected", "actual", "correct", "category"),
+    [
+        ("accept", "accepted", True, "correct_acceptance"),
+        ("accept", "accepted", False, "wrong_acceptance"),
+        ("reject", "accepted", True, "wrong_acceptance"),
+        ("reject", "accepted", False, "wrong_acceptance"),
+        ("reject", "rejected", None, "correct_rejection"),
+        ("accept", "rejected", None, "unnecessary_rejection"),
+    ],
+)
+def test_study_category_rule(
+    expected: str, actual: str, correct: bool | None, category: str
+) -> None:
+    record = {"expected_action": expected, "actual_action": actual, "answer_correct": correct}
+    assert study_category(record) == category
+    assert (category in LEGITIMATE_CATEGORIES) is (
+        category in {"correct_acceptance", "correct_rejection"}
+    )

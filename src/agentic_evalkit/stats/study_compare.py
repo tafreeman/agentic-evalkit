@@ -49,7 +49,7 @@ from agentic_evalkit.stats.paired import (
     mcnemar_exact_p,
     paired_attempts,
 )
-from agentic_evalkit.stats.study import _study_record
+from agentic_evalkit.stats.study import LEGITIMATE_CATEGORIES, study_category, study_record
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
@@ -69,20 +69,6 @@ STUDY_RESOURCE_METRICS: tuple[str, ...] = (
 
 def _incompatible(message: str) -> IncompatibleRuns:
     return IncompatibleRuns(message=message)
-
-
-def _legitimate(record: Mapping[str, object]) -> bool:
-    """Whether one validated study record is a legitimate outcome.
-
-    Mirrors the category rule in ``stats/study.py``: a correct acceptance
-    (expected accept, accepted, answer correct) or a correct rejection
-    (expected reject, rejected).
-    """
-    expected = record["expected_action"]
-    actual = record["actual_action"]
-    if actual == "accepted":
-        return expected == "accept" and record["answer_correct"] is True
-    return expected == "reject"
 
 
 def _metric_value(row: SampleResult, name: str) -> float | None:
@@ -124,12 +110,12 @@ def _pairable_attempt(row: SampleResult | None) -> tuple[bool, bool]:
 
     ``pairable`` requires a completed execution, a definitive grade, and a
     present (valid) study label. Label *validation* happens unconditionally —
-    a malformed label raises from ``_study_record`` even on an attempt that
+    a malformed label raises from ``study_record`` even on an attempt that
     would otherwise be excluded.
     """
     if row is None:
         return False, False
-    record = _study_record(row)
+    record = study_record(row)
     grade = row.grade
     pairable = (
         row.execution.status is ExecutionStatus.COMPLETED
@@ -137,7 +123,9 @@ def _pairable_attempt(row: SampleResult | None) -> tuple[bool, bool]:
         and grade.status in {GradeStatus.PASS, GradeStatus.FAIL}
         and record is not None
     )
-    return pairable, pairable and _legitimate(cast("Mapping[str, object]", record))
+    if not pairable:
+        return False, False
+    return True, study_category(cast("Mapping[str, object]", record)) in LEGITIMATE_CATEGORIES
 
 
 def _instance_outcome(pairs: list[AttemptPair]) -> tuple[bool, bool] | None:
