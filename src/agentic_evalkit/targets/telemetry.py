@@ -32,6 +32,8 @@ import math
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from agentic_evalkit._numeric import finite_float
+
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
@@ -60,7 +62,12 @@ def _optional_int(record: Mapping[str, Any], field: str) -> int | None:
     value = record.get(field)
     if value is None:
         return None
-    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, int)
+        or value < 0
+        or finite_float(value) is None
+    ):
         raise ValueError(f"record {field} must be a nonnegative integer or None")
     # ``value`` stays ``Any`` after the disjunctive guard; ``int()`` is a
     # no-op at runtime and gives mypy the narrowed type.
@@ -73,13 +80,15 @@ def _finite_nonnegative(value: object) -> float | None:
     ``float()`` of an int beyond the float range raises ``OverflowError``;
     here that is a malformed value, not a crash.
     """
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return None
-    try:
-        numeric = float(value)
-    except OverflowError:
-        return None
-    return numeric if math.isfinite(numeric) and numeric >= 0 else None
+    numeric = finite_float(value)
+    return numeric if numeric is not None and numeric >= 0 else None
+
+
+def _finite_total(total: float, name: str) -> float:
+    """Return ``total`` unchanged, or raise when the aggregate overflowed to ``inf``."""
+    if finite_float(total) is None:
+        raise ValueError(f"aggregate {name} is not a finite number")
+    return total
 
 
 def _optional_duration(record: Mapping[str, Any]) -> float | None:
@@ -162,7 +171,8 @@ def envelope_from_records(
 
     Raises:
         ValueError: If a record is malformed, if exactly one token rate is
-            supplied, or if a rate is not a finite nonnegative number.
+            supplied, if a rate is not a finite nonnegative number, or if the
+            summed latency or cost is not finite.
     """
     if (input_rate is None) != (output_rate is None):
         raise ValueError("input_rate and output_rate must be supplied together or not at all")
@@ -185,7 +195,7 @@ def envelope_from_records(
     if total and len(with_output) == total:
         envelope["output_tokens"] = sum(with_output)
     if total and len(durations) == total:
-        envelope["latency_ms"] = sum(durations)
+        envelope["latency_ms"] = _finite_total(sum(durations), "latency_ms")
     if (
         input_rate is not None
         and output_rate is not None
@@ -193,7 +203,11 @@ def envelope_from_records(
         and len(with_input) == total
         and len(with_output) == total
     ):
-        envelope["cost_usd"] = sum(with_input) * input_rate + sum(with_output) * output_rate
+        try:
+            cost = sum(with_input) * input_rate + sum(with_output) * output_rate
+        except OverflowError:
+            cost = math.inf
+        envelope["cost_usd"] = _finite_total(cost, "cost_usd")
 
     # Distinct models in first-seen order. A single string only when one
     # model served the whole sample; a fallback chain that crossed models is

@@ -38,6 +38,7 @@ import math
 import random
 from typing import TYPE_CHECKING, cast
 
+from agentic_evalkit._numeric import finite_float
 from agentic_evalkit.errors import IncompatibleRuns, ManifestValidationError
 from agentic_evalkit.models.execution import ExecutionStatus
 from agentic_evalkit.models.grades import GradeStatus
@@ -93,8 +94,8 @@ def _metric_value(row: SampleResult, name: str) -> float | None:
         value = (execution.finished_at - execution.started_at).total_seconds() * 1000
     if value is None:
         return None
-    numeric = float(value)
-    if not math.isfinite(numeric):
+    numeric = finite_float(value)
+    if numeric is None:
         raise ManifestValidationError(message=f"execution.{name} must be finite when present")
     return numeric
 
