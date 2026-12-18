@@ -16,6 +16,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `compare_study_runs` raised `OverflowError` for a study with 1023 or more
+  discordant instances, because its McNemar p-value divided by a float power
+  of two. It now shares the integer arithmetic `compare_experiment_arms`
+  already used. Smaller studies get the same p-values as before.
 - `load_experiment` compared the benchmark `reviewed_on` date against the local
   calendar. West of UTC late in the day, a review dated today (UTC) was rejected
   as "in the future". The check now uses the UTC date, like the rest of the

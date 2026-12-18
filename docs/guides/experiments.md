@@ -24,6 +24,13 @@ EvalKit source changes, start a new run directory.  `compare` accepts exactly
 two completed native arms.  It rejects HELM arms because HELM evidence has its
 own native schema and is not a task-grade result from EvalKit.
 
+The McNemar p-value `compare` reports covers that one pair of arms.  If you
+compare several arms against one baseline, each p-value is unadjusted for the
+number of comparisons, so the chance of at least one false positive grows with
+every arm.  Apply a correction such as Holm's yourself, or read the p-values as
+descriptive.  `stats.study_compare.compare_study_runs` reports one unadjusted
+p-value per arm in the same way.
+
 ## Native manifest arms
 
 A manifest arm can use `field-map@1` to project nested JSON into samples.
