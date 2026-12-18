@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- `agentic_evalkit.targets` loads each target on first use. Every CLI
+  command, `--help` included, used to import `claude-agent-sdk` and `mcp`
+  whenever the `claude` extra was installed. Imports such as
+  `from agentic_evalkit.targets import HttpTarget` work as before.
+
 ### Fixed
 
 - `load_experiment` compared the benchmark `reviewed_on` date against the local
