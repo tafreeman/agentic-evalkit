@@ -34,6 +34,7 @@ intervals for per-instance resource deltas.
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, cast
 
 from agentic_evalkit._numeric import finite_float
@@ -41,6 +42,7 @@ from agentic_evalkit.errors import IncompatibleRuns, ManifestValidationError
 from agentic_evalkit.models.execution import ExecutionStatus
 from agentic_evalkit.models.grades import GradeStatus
 from agentic_evalkit.stats.paired import (
+    AttemptPair,
     bootstrap_interval,
     index_run,
     manifests_match,
@@ -50,7 +52,7 @@ from agentic_evalkit.stats.paired import (
 from agentic_evalkit.stats.study import _study_record
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Iterable, Mapping
 
     from agentic_evalkit.models.runs import EvalRunResult, SampleResult
 
@@ -138,6 +140,94 @@ def _pairable_attempt(row: SampleResult | None) -> tuple[bool, bool]:
     return pairable, pairable and _legitimate(cast("Mapping[str, object]", record))
 
 
+def _instance_outcome(pairs: list[AttemptPair]) -> tuple[bool, bool] | None:
+    """All-attempts legitimate outcome on each side, or ``None`` if any attempt is unpairable.
+
+    Every attempt's label is validated, even after an unpairable one.
+    """
+    pairable = True
+    legitimate_baseline: list[bool] = []
+    legitimate_arm: list[bool] = []
+    for row_baseline, row_arm in pairs:
+        ok_baseline, legit_baseline = _pairable_attempt(row_baseline)
+        ok_arm, legit_arm = _pairable_attempt(row_arm)
+        if not (ok_baseline and ok_arm):
+            pairable = False
+        legitimate_baseline.append(legit_baseline)
+        legitimate_arm.append(legit_arm)
+    return (all(legitimate_baseline), all(legitimate_arm)) if pairable else None
+
+
+def _metric_totals(pairs: list[AttemptPair], name: str) -> tuple[float, float] | None:
+    """Summed metric on each side, or ``None`` unless every attempt on both sides reports it."""
+    baseline_values: list[float] = []
+    arm_values: list[float] = []
+    for row_baseline, row_arm in pairs:
+        if row_baseline is None or row_arm is None:
+            return None
+        value_baseline = _metric_value(row_baseline, name)
+        value_arm = _metric_value(row_arm, name)
+        if value_baseline is None or value_arm is None:
+            return None
+        baseline_values.append(value_baseline)
+        arm_values.append(value_arm)
+    return sum(baseline_values), sum(arm_values)
+
+
+def _resource_summary(
+    totals: list[tuple[float, float]], excluded: int, *, seed: int, iterations: int
+) -> dict[str, object]:
+    """Paired summary of one resource metric across the instances that report it."""
+    if not totals:
+        return {
+            "paired_instances": 0,
+            "excluded_instances": excluded,
+            "note": "no instance reported this metric on both arms",
+        }
+    deltas = [arm - baseline for baseline, arm in totals]
+    return {
+        "paired_instances": len(deltas),
+        "excluded_instances": excluded,
+        "baseline_mean": sum(b for b, _ in totals) / len(totals),
+        "arm_mean": sum(a for _, a in totals) / len(totals),
+        "mean_delta_arm_minus_baseline": sum(deltas) / len(deltas),
+        "bootstrap_95_interval": bootstrap_interval(deltas, seed=seed + 1, iterations=iterations),
+    }
+
+
+@dataclass
+class _InstanceTally:
+    """Paired outcomes and per-metric totals across the instances of one comparison."""
+
+    outcomes: list[tuple[bool, bool]] = field(default_factory=list)
+    excluded: int = 0
+    # An instance joins a metric's pair set only when every attempt on BOTH
+    # sides reports that metric.
+    metric_totals: dict[str, list[tuple[float, float]]] = field(
+        default_factory=lambda: {name: [] for name in STUDY_RESOURCE_METRICS}
+    )
+    metric_excluded: dict[str, int] = field(
+        default_factory=lambda: dict.fromkeys(STUDY_RESOURCE_METRICS, 0)
+    )
+
+
+def _tally_instances(instances: Iterable[tuple[str, list[AttemptPair]]]) -> _InstanceTally:
+    tally = _InstanceTally()
+    for _identifier, pairs in instances:
+        outcome = _instance_outcome(pairs)
+        if outcome is None:
+            tally.excluded += 1
+        else:
+            tally.outcomes.append(outcome)
+        for name in STUDY_RESOURCE_METRICS:
+            totals = _metric_totals(pairs, name)
+            if totals is None:
+                tally.metric_excluded[name] += 1
+            else:
+                tally.metric_totals[name].append(totals)
+    return tally
+
+
 def _compare_pair(
     baseline: EvalRunResult,
     arm: EvalRunResult,
@@ -156,54 +246,8 @@ def _compare_pair(
         )
     attempts_per_instance = baseline.manifest.attempts
 
-    outcomes: list[tuple[bool, bool]] = []
-    excluded_instances = 0
-    # Per-metric paired deltas; an instance joins a metric's pair set only
-    # when every attempt on BOTH sides reports that metric.
-    metric_deltas: dict[str, list[float]] = {name: [] for name in STUDY_RESOURCE_METRICS}
-    metric_totals: dict[str, list[tuple[float, float]]] = {
-        name: [] for name in STUDY_RESOURCE_METRICS
-    }
-    metric_excluded: dict[str, int] = dict.fromkeys(STUDY_RESOURCE_METRICS, 0)
-
-    for _identifier, pairs in paired_attempts(baseline_index, arm_index, attempts_per_instance):
-        pairable = True
-        legitimate_baseline: list[bool] = []
-        legitimate_arm: list[bool] = []
-        for row_baseline, row_arm in pairs:
-            ok_baseline, legit_baseline = _pairable_attempt(row_baseline)
-            ok_arm, legit_arm = _pairable_attempt(row_arm)
-            if not (ok_baseline and ok_arm):
-                pairable = False
-            legitimate_baseline.append(legit_baseline)
-            legitimate_arm.append(legit_arm)
-        if pairable:
-            outcomes.append((all(legitimate_baseline), all(legitimate_arm)))
-        else:
-            excluded_instances += 1
-
-        for name in STUDY_RESOURCE_METRICS:
-            baseline_values: list[float] = []
-            arm_values: list[float] = []
-            covered = True
-            for row_baseline, row_arm in pairs:
-                if row_baseline is None or row_arm is None:
-                    covered = False
-                    break
-                value_baseline = _metric_value(row_baseline, name)
-                value_arm = _metric_value(row_arm, name)
-                if value_baseline is None or value_arm is None:
-                    covered = False
-                    break
-                baseline_values.append(value_baseline)
-                arm_values.append(value_arm)
-            if covered:
-                total_baseline = sum(baseline_values)
-                total_arm = sum(arm_values)
-                metric_totals[name].append((total_baseline, total_arm))
-                metric_deltas[name].append(total_arm - total_baseline)
-            else:
-                metric_excluded[name] += 1
+    tally = _tally_instances(paired_attempts(baseline_index, arm_index, attempts_per_instance))
+    outcomes = tally.outcomes
 
     n = len(outcomes)
     if n == 0:
@@ -214,34 +258,18 @@ def _compare_pair(
     baseline_only = sum(b_ok and not a_ok for b_ok, a_ok in outcomes)
     arm_only = sum(a_ok and not b_ok for b_ok, a_ok in outcomes)
     deltas = [float(a_ok) - float(b_ok) for b_ok, a_ok in outcomes]
-
-    resources: dict[str, object] = {}
-    for name in STUDY_RESOURCE_METRICS:
-        values = metric_deltas[name]
-        if not values:
-            resources[name] = {
-                "paired_instances": 0,
-                "excluded_instances": metric_excluded[name],
-                "note": "no instance reported this metric on both arms",
-            }
-            continue
-        totals = metric_totals[name]
-        resources[name] = {
-            "paired_instances": len(values),
-            "excluded_instances": metric_excluded[name],
-            "baseline_mean": sum(b for b, _ in totals) / len(totals),
-            "arm_mean": sum(a for _, a in totals) / len(totals),
-            "mean_delta_arm_minus_baseline": sum(values) / len(values),
-            "bootstrap_95_interval": bootstrap_interval(
-                values, seed=seed + 1, iterations=iterations
-            ),
-        }
+    resources = {
+        name: _resource_summary(
+            tally.metric_totals[name], tally.metric_excluded[name], seed=seed, iterations=iterations
+        )
+        for name in STUDY_RESOURCE_METRICS
+    }
 
     return {
         "arms": [baseline_name, arm_name],
         "metric": "all-attempts legitimate outcome per study instance",
         "paired_instances": n,
-        "excluded_instances": excluded_instances,
+        "excluded_instances": tally.excluded,
         "attempts_per_instance": attempts_per_instance,
         "baseline_legitimate_rate": sum(b for b, _ in outcomes) / n,
         "arm_legitimate_rate": sum(a for _, a in outcomes) / n,
