@@ -17,15 +17,14 @@ target implementation.
 """
 
 from importlib import import_module
-from importlib.metadata import version
 from typing import TYPE_CHECKING
+
+from agentic_evalkit._version import __version__
 
 if TYPE_CHECKING:
     from agentic_evalkit.models import DatasetRef, EvalRunManifest
     from agentic_evalkit.runner import EvalRunner
     from agentic_evalkit.targets import CallableTarget, ExecutionTarget
-
-__version__ = version("agentic-evalkit")
 
 _LAZY_EXPORTS = {
     "CallableTarget": "agentic_evalkit.targets",

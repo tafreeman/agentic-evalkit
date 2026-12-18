@@ -41,7 +41,7 @@ import typer
 from rich.console import Console
 from rich.text import Text
 
-from agentic_evalkit import __version__
+from agentic_evalkit._version import __version__
 from agentic_evalkit.errors import (
     AgenticEvalkitError,
     DatasetAccessDenied,

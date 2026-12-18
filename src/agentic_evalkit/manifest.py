@@ -36,7 +36,6 @@ import yaml
 from pydantic import Field, TypeAdapter, ValidationError
 from pydantic import JsonValue as ModelJsonValue
 
-from agentic_evalkit.benchmarks.field_map import FieldMapConfig
 from agentic_evalkit.errors import JsonValue as ErrorContextValue
 from agentic_evalkit.errors import ManifestValidationError
 from agentic_evalkit.models import (
@@ -47,6 +46,7 @@ from agentic_evalkit.models import (
     SamplingPolicy,
 )
 from agentic_evalkit.models.base import FrozenModel
+from agentic_evalkit.models.field_map import FieldMapConfig
 
 # There are two different "JsonValue" types in this codebase:
 # ``errors.JsonValue`` (a standard-library-only type that
