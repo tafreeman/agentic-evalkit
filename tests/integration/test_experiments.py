@@ -1,7 +1,7 @@
 """Exercise the saved-config CLI using local data and actual subprocesses."""
 
 import json
-from datetime import date
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -36,7 +36,7 @@ def _workspace(path: Path, *, arms: int = 2) -> Path:
     (path / "run.yaml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
     config = {
         "name": "local-test",
-        "benchmark": {"name": "fixture", "reviewed_on": str(date.today())},
+        "benchmark": {"name": "fixture", "reviewed_on": datetime.now(UTC).date().isoformat()},
         "arms": [{"name": f"arm-{i}", "manifest": "run.yaml"} for i in range(arms)],
     }
     config_path = path / "experiment.yaml"

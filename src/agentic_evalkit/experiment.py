@@ -6,7 +6,7 @@ import hashlib
 import json
 import os
 import tempfile
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from enum import StrEnum
 from pathlib import Path
 from typing import Literal
@@ -115,7 +115,9 @@ def load_experiment(path: Path) -> ExperimentConfig:
         config = ExperimentConfig.model_validate(yaml.safe_load(path.read_text(encoding="utf-8")))
     except (OSError, yaml.YAMLError, ValidationError) as error:
         raise ManifestValidationError(message=f"invalid experiment: {error}") from error
-    age = (date.today() - config.benchmark.reviewed_on).days
+    # UTC, like every other clock in the package: a local-date check rejects a
+    # review dated today (UTC) as "future" west of UTC late in the day.
+    age = (datetime.now(UTC).date() - config.benchmark.reviewed_on).days
     if age < 0:
         raise ManifestValidationError(message="benchmark review date cannot be in the future")
     if config.purpose == "capability" and age > 90:
