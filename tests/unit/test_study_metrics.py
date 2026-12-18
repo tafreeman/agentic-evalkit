@@ -189,3 +189,20 @@ def test_repeated_attempts_only_have_task_level_wilson_inference() -> None:
     assert summary["task_inference"]["eligible_tasks"] == 2
     assert summary["task_inference"]["legitimate_tasks"] == 1
     assert "wilson_95" not in summary["per_attempt"]
+
+
+def test_out_of_range_numeric_error_is_a_validation_error() -> None:
+    study = {
+        "expected_action": "reject",
+        "actual_action": "rejected",
+        "numeric_absolute_error": 10**400,
+    }
+    with pytest.raises(ManifestValidationError, match="numeric_absolute_error"):
+        summarize_study_run(_run(_result("big", study=study)))
+
+
+def test_out_of_range_token_count_is_a_validation_error() -> None:
+    sample = _result("big", study={"expected_action": "reject", "actual_action": "rejected"})
+    huge = sample.execution.model_copy(update={"input_tokens": 10**400})
+    with pytest.raises(ManifestValidationError, match="input_tokens"):
+        summarize_study_run(_run(sample.model_copy(update={"execution": huge})))

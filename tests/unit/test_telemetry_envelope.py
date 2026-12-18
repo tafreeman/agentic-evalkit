@@ -162,3 +162,20 @@ def test_invalid_rates_are_rejected(input_rate: float, output_rate: float, match
 def test_out_of_range_integer_duration_is_a_value_error() -> None:
     with pytest.raises(ValueError, match="duration_ms"):
         envelope_from_records([_record("c1", duration_ms=10**400)])
+
+
+def test_out_of_range_integer_tokens_are_a_value_error() -> None:
+    with pytest.raises(ValueError, match="input_tokens"):
+        envelope_from_records(
+            [_record("c1", input_tokens=10**400)], input_rate=1e-6, output_rate=1e-6
+        )
+
+
+def test_overflowing_cost_is_a_value_error() -> None:
+    with pytest.raises(ValueError, match="cost_usd"):
+        envelope_from_records([_record("c1", input_tokens=10)], input_rate=1e308, output_rate=1e308)
+
+
+def test_overflowing_latency_total_is_a_value_error() -> None:
+    with pytest.raises(ValueError, match="latency_ms"):
+        envelope_from_records([_record("c1", duration_ms=1e308), _record("c2", duration_ms=1e308)])
