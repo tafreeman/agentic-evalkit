@@ -40,9 +40,11 @@ import os
 import signal
 import subprocess
 import sys
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Final, cast
 
+from agentic_evalkit._numeric import finite_float
 from agentic_evalkit.models import EvalSample, ExecutionStatus, NormalizedExecutionResult
 
 if TYPE_CHECKING:
@@ -141,6 +143,58 @@ async def _drain_stderr(reader: asyncio.StreamReader, *, max_bytes: int) -> byte
     return bytes(collected)
 
 
+_INVALID = object()
+
+
+def _nonnegative_int(value: object) -> object:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        return _INVALID
+    return value
+
+
+def _nonnegative_float(value: object) -> object:
+    numeric = finite_float(value)
+    return _INVALID if numeric is None or numeric < 0 else numeric
+
+
+def _nonempty_str(value: object) -> object:
+    return value if isinstance(value, str) and value else _INVALID
+
+
+def _nonempty_str_tuple(value: object) -> object:
+    if not isinstance(value, list) or any(not isinstance(ref, str) or not ref for ref in value):
+        return _INVALID
+    return tuple(value)
+
+
+def _json_object_tuple(value: object) -> object:
+    if not isinstance(value, list) or any(
+        not isinstance(item, dict) or not _is_finite_json_value(item) for item in value
+    ):
+        return _INVALID
+    return tuple(cast("dict[str, JsonValue]", item) for item in value)
+
+
+def _json_object(value: object) -> object:
+    if not isinstance(value, dict) or not _is_finite_json_value(value):
+        return _INVALID
+    return cast("dict[str, JsonValue]", value)
+
+
+#: Each known telemetry field, its validator and the requirement named in its
+#: error message, in the order fields are checked.
+_TELEMETRY_RULES: tuple[tuple[str, Callable[[object], object], str], ...] = (
+    ("input_tokens", _nonnegative_int, "a nonnegative integer"),
+    ("output_tokens", _nonnegative_int, "a nonnegative integer"),
+    ("cost_usd", _nonnegative_float, "a finite nonnegative number"),
+    ("latency_ms", _nonnegative_float, "a finite nonnegative number"),
+    ("model_name", _nonempty_str, "a nonempty string"),
+    ("trace_refs", _nonempty_str_tuple, "a list of nonempty strings"),
+    ("tool_calls", _json_object_tuple, "a JSON-safe list of objects"),
+    ("environment_metadata", _json_object, "a JSON-safe object"),
+)
+
+
 def _parse_telemetry(telemetry: object, *, present: bool) -> tuple[dict[str, object], str | None]:
     """Validate the optional, small telemetry object in a JSONL response.
 
@@ -161,58 +215,12 @@ def _parse_telemetry(telemetry: object, *, present: bool) -> tuple[dict[str, obj
         return {}, f"response telemetry contains unknown field(s): {fields}"
 
     normalized: dict[str, object] = {}
-    for field in ("input_tokens", "output_tokens"):
+    for field, convert, requirement in _TELEMETRY_RULES:
         if field in telemetry:
-            value = telemetry[field]
-            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
-                return {}, f"response telemetry {field} must be a nonnegative integer"
+            value = convert(telemetry[field])
+            if value is _INVALID:
+                return {}, f"response telemetry {field} must be {requirement}"
             normalized[field] = value
-
-    for field in ("cost_usd", "latency_ms"):
-        if field in telemetry:
-            value = telemetry[field]
-            try:
-                valid = (
-                    not isinstance(value, bool)
-                    and isinstance(value, (int, float))
-                    and math.isfinite(value)
-                    and value >= 0
-                )
-            except OverflowError:  # an int beyond the float range
-                valid = False
-            if not valid:
-                return {}, f"response telemetry {field} must be a finite nonnegative number"
-            normalized[field] = float(value)
-
-    if "model_name" in telemetry:
-        value = telemetry["model_name"]
-        if not isinstance(value, str) or not value:
-            return {}, "response telemetry model_name must be a nonempty string"
-        normalized["model_name"] = value
-
-    if "trace_refs" in telemetry:
-        value = telemetry["trace_refs"]
-        if not isinstance(value, list) or any(not isinstance(ref, str) or not ref for ref in value):
-            return {}, "response telemetry trace_refs must be a list of nonempty strings"
-        normalized["trace_refs"] = tuple(value)
-
-    if "tool_calls" in telemetry:
-        value = telemetry["tool_calls"]
-        if not isinstance(value, list) or any(
-            not isinstance(tool_call, dict) or not _is_finite_json_value(tool_call)
-            for tool_call in value
-        ):
-            return {}, "response telemetry tool_calls must be a JSON-safe list of objects"
-        normalized["tool_calls"] = tuple(
-            cast("dict[str, JsonValue]", tool_call) for tool_call in value
-        )
-
-    if "environment_metadata" in telemetry:
-        value = telemetry["environment_metadata"]
-        if not isinstance(value, dict) or not _is_finite_json_value(value):
-            return {}, "response telemetry environment_metadata must be a JSON-safe object"
-        normalized["environment_metadata"] = cast("dict[str, JsonValue]", value)
-
     return normalized, None
 
 

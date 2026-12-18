@@ -109,6 +109,7 @@ REQUIRED_ADR_PREFIXES = (
     "0027",
     "0028",
     "0029",
+    "0030",
 )
 
 #: The six section headings every ADR must contain beyond its "## Status"
@@ -272,6 +273,7 @@ NUMBER_WORDS = {
     "twenty-seven": 27,
     "twenty-eight": 28,
     "twenty-nine": 29,
+    "thirty": 30,
 }
 
 
