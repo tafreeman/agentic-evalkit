@@ -40,7 +40,10 @@ from typing import TYPE_CHECKING, Any
 import httpx
 import pytest
 
-from agentic_evalkit.datasets.huggingface import HuggingFaceDatasetProvider
+from agentic_evalkit.datasets.huggingface import (
+    HuggingFaceDatasetProvider,
+    _select_config_and_split,
+)
 from agentic_evalkit.errors import (
     DatasetAccessDenied,
     DatasetConfigRequired,
@@ -1071,3 +1074,17 @@ async def test_create_returns_context_manager_owning_its_client() -> None:
     async with HuggingFaceDatasetProvider.create() as provider:
         assert isinstance(provider, HuggingFaceDatasetProvider)
         assert provider.api_version == "1"
+
+
+def test_select_config_and_split_says_when_nothing_matches() -> None:
+    splits = [{"config": "default", "split": "train"}]
+    ref = DatasetRef(provider="huggingface", dataset_id="o/d", config="nope")
+    with pytest.raises(DatasetConfigRequired, match="no config/split combination matching"):
+        _select_config_and_split(ref, splits)
+
+
+def test_select_config_and_split_says_when_several_match() -> None:
+    splits = [{"config": "a", "split": "train"}, {"config": "b", "split": "train"}]
+    ref = DatasetRef(provider="huggingface", dataset_id="o/d")
+    with pytest.raises(DatasetConfigRequired, match="multiple config/split combinations"):
+        _select_config_and_split(ref, splits)

@@ -41,7 +41,7 @@ from agentic_evalkit.models import DatasetRef, ResolvedDataset, SamplePage, Sear
 if TYPE_CHECKING:
     from collections.abc import Callable, Coroutine
 
-    from agentic_evalkit.datasets.base import DatasetProvider
+    from agentic_evalkit.ports.datasets import DatasetProvider
 
 datasets_app = typer.Typer(help="Discover, inspect, and preview datasets.")
 app.add_typer(datasets_app, name="datasets")

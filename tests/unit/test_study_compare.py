@@ -270,3 +270,11 @@ def test_qualification_states_mcnemar_p_values_are_unadjusted() -> None:
     arm = _run("arm", _result("a", study=LEGITIMATE_ACCEPT))
     report = compare_study_runs({"base": baseline, "arm": arm})
     assert "unadjusted" in report["qualification"]
+
+
+def test_out_of_range_token_count_is_a_validation_error() -> None:
+    good = _result("a", study=LEGITIMATE_ACCEPT)
+    huge = good.execution.model_copy(update={"input_tokens": 10**400})
+    bad = good.model_copy(update={"execution": huge})
+    with pytest.raises(ManifestValidationError, match="input_tokens"):
+        compare_study_runs({"base": _run("base", good), "arm": _run("arm", bad)})

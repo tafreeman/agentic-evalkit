@@ -10,12 +10,29 @@ report renderers, dataset providers, benchmark adapters, statistics helpers
 (for example ``agentic_evalkit.graders``, ``agentic_evalkit.reporters``),
 each with its own curated list of exported names. See the "Python API"
 section of README.md for a short usage example.
+
+The names resolve on first access (PEP 562), so importing any submodule, such
+as ``agentic_evalkit.ports.targets``, does not also import the runner and every
+target implementation.
 """
 
+from importlib import import_module
+from typing import TYPE_CHECKING
+
 from agentic_evalkit._version import __version__
-from agentic_evalkit.models import DatasetRef, EvalRunManifest
-from agentic_evalkit.runner import EvalRunner
-from agentic_evalkit.targets import CallableTarget, ExecutionTarget
+
+if TYPE_CHECKING:
+    from agentic_evalkit.models import DatasetRef, EvalRunManifest
+    from agentic_evalkit.runner import EvalRunner
+    from agentic_evalkit.targets import CallableTarget, ExecutionTarget
+
+_LAZY_EXPORTS = {
+    "CallableTarget": "agentic_evalkit.targets",
+    "DatasetRef": "agentic_evalkit.models",
+    "EvalRunManifest": "agentic_evalkit.models",
+    "EvalRunner": "agentic_evalkit.runner",
+    "ExecutionTarget": "agentic_evalkit.targets",
+}
 
 __all__ = [
     "CallableTarget",
@@ -25,3 +42,16 @@ __all__ = [
     "ExecutionTarget",
     "__version__",
 ]
+
+
+def __getattr__(name: str) -> object:
+    module = _LAZY_EXPORTS.get(name)
+    if module is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    value = getattr(import_module(module), name)
+    globals()[name] = value
+    return value
+
+
+def __dir__() -> list[str]:
+    return sorted({*globals(), *_LAZY_EXPORTS})

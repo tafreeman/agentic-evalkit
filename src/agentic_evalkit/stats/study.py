@@ -11,6 +11,7 @@ import math
 from statistics import fmean
 from typing import TYPE_CHECKING, cast
 
+from agentic_evalkit._numeric import finite_float
 from agentic_evalkit.errors import ManifestValidationError
 from agentic_evalkit.models.execution import ExecutionStatus
 from agentic_evalkit.models.grades import GradeStatus
@@ -72,7 +73,7 @@ def _study_record(sample: SampleResult) -> dict[str, object] | None:
         numeric = value.get(key)
         if numeric is not None and (
             type(numeric) not in {int, float}
-            or not math.isfinite(float(cast("float", numeric)))
+            or finite_float(numeric) is None
             or cast("float", numeric) < 0
         ):
             raise _invalid(f"study.{key} must be a finite number >= 0")
@@ -86,8 +87,8 @@ def _study_record(sample: SampleResult) -> dict[str, object] | None:
 def _resource_value(value: int | float | None, name: str) -> float | None:
     if value is None:
         return None
-    numeric = float(value)
-    if not math.isfinite(numeric):
+    numeric = finite_float(value)
+    if numeric is None:
         raise _invalid(f"execution.{name} must be finite when present")
     return numeric
 

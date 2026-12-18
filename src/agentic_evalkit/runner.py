@@ -73,8 +73,8 @@ from agentic_evalkit.redaction import DEFAULT_REDACTION_POLICY, RedactionPolicy,
 if TYPE_CHECKING:
     from agentic_evalkit.artifacts import ArtifactStore
     from agentic_evalkit.checkpoints import RunCheckpoint
-    from agentic_evalkit.graders.base import Grader
-    from agentic_evalkit.targets.base import ExecutionTarget
+    from agentic_evalkit.ports.graders import Grader
+    from agentic_evalkit.ports.targets import ExecutionTarget
 
 #: If a sample's output, once serialized, is bigger than this many bytes, it
 #: gets moved ("spilled") out to the artifact store and replaced in the run

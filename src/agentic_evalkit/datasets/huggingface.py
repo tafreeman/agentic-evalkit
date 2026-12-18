@@ -63,7 +63,6 @@ from huggingface_hub import HfApi
 
 from agentic_evalkit._hashing import sha256_digest
 from agentic_evalkit.datasets._serialization import canonical_row_digest
-from agentic_evalkit.datasets.base import ProviderHealth
 from agentic_evalkit.errors import (
     AgenticEvalkitError,
     DatasetAccessDenied,
@@ -82,6 +81,7 @@ from agentic_evalkit.models import (
     SearchPage,
     SourceRecord,
 )
+from agentic_evalkit.ports.datasets import ProviderHealth
 
 if TYPE_CHECKING:
     from types import TracebackType
@@ -919,6 +919,15 @@ def _select_config_and_split(ref: DatasetRef, splits: list[dict[str, Any]]) -> t
     unique_splits = {pair[1] for pair in candidates}
     if len(candidates) == 1 or (len(unique_configs) == 1 and len(unique_splits) == 1):
         return candidates[0]
+
+    if not candidates:
+        raise DatasetConfigRequired(
+            message=(
+                f"{ref.dataset_id} has no config/split combination matching "
+                f"config={ref.config!r} split={ref.split!r}"
+            ),
+            context={"dataset_id": ref.dataset_id, "available": available},
+        )
 
     raise DatasetConfigRequired(
         message=(
