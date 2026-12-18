@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `load_experiment` compared the benchmark `reviewed_on` date against the local
+  calendar. West of UTC late in the day, a review dated today (UTC) was rejected
+  as "in the future". The check now uses the UTC date, like the rest of the
+  package.
+
 ## [0.5.0] - 2026-12-17
 
 ### Added

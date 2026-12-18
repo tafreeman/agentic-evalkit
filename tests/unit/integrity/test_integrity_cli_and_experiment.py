@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta, tzinfo
 from pathlib import Path  # noqa: TC003
 
 import pytest
@@ -16,6 +16,7 @@ from _integrity_fixtures import (
 )
 from typer.testing import CliRunner
 
+from agentic_evalkit import experiment as experiment_module
 from agentic_evalkit.cli import app
 from agentic_evalkit.cli.experiments import _audit_arms, _integrity_summaries
 from agentic_evalkit.cli.integrity import REPORT_NAME, find_run_report, run_integrity_audit
@@ -147,6 +148,26 @@ def _experiment_yaml(directory: Path, **extra: object) -> Path:
 
 def test_experiment_without_an_integrity_block_is_unchanged(tmp_path: Path) -> None:
     assert load_experiment(_experiment_yaml(tmp_path)).integrity is None
+
+
+def test_experiment_review_date_uses_the_utc_calendar(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A UTC "today" one day ahead of the local date (west of UTC, late in the
+    # day) must not make a review dated today look like it is in the future.
+    utc_today = date.today() + timedelta(days=1)
+
+    class _Clock(datetime):
+        @classmethod
+        def now(cls, tz: tzinfo | None = None) -> _Clock:
+            return cls(utc_today.year, utc_today.month, utc_today.day, 0, 30, tzinfo=tz)
+
+    monkeypatch.setattr(experiment_module, "datetime", _Clock)
+    path = _experiment_yaml(tmp_path)
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    data["benchmark"]["reviewed_on"] = utc_today.isoformat()
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
+    assert load_experiment(path).benchmark.reviewed_on == utc_today
 
 
 def test_experiment_integrity_block_requires_its_context_file(tmp_path: Path) -> None:
