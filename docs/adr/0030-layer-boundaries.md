@@ -79,6 +79,9 @@ away.
   file.
 - Archify's report on the repository uses the same groups, so its module
   graph and coupling findings name these layers.
+- Findings kept on purpose are in `.archify/analysis-baseline.json`, each
+  with the reason it stays. A finding that changes reopens until someone
+  accepts it again with a new reason.
 
 ## Validation
 

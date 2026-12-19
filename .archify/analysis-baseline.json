@@ -1,0 +1,83 @@
+{
+  "schema_version": 1,
+  "accepted": [
+    {
+      "id": "COMP-0d2e7e218410",
+      "code": "complexity/function",
+      "reason": "Report harness frozen with the 2026-07-26 agent-workflow eval report; edits would change a published result's code.",
+      "sha256": "431f0d892db62a32f3ff21f7a6bc3831f2210fa78a1b6a31442ef9c421936caf"
+    },
+    {
+      "id": "COMP-22f8fcf774b7",
+      "code": "complexity/function",
+      "reason": "_select_config_and_split checks or infers a Hugging Face config and split from /splits, with a specific error for each wrong combination.",
+      "sha256": "9a593b26321e2cc6a98ab94aefa3a376dd49f83b17e027b2eaa19a1b119e5f84"
+    },
+    {
+      "id": "COMP-4fe0aa77c12c",
+      "code": "complexity/function",
+      "reason": "Report harness frozen with the 2026-07-26 agent-workflow eval report; edits would change a published result's code.",
+      "sha256": "87b010dc7d8ab99dae8966551de10f3feb2d7e43e95cb0d30d9d33c893bc9055"
+    },
+    {
+      "id": "COMP-b8242a8c4a9f",
+      "code": "complexity/function",
+      "reason": "cli/experiments._execute is the resume-or-start sequence under one process lock. Each branch is a checked state transition, and splitting it would move steps outside the lock.",
+      "sha256": "c2cb833c307c8f0575cdcbb06613257b5ed52539374d22d8a89d0ff4795c7e5b"
+    },
+    {
+      "id": "COMP-e11b136dc2fc",
+      "code": "complexity/function",
+      "reason": "parse_patch is one pass over a diff that tracks hunk line counts, so header-looking content lines stay data. Splitting it would pass that state between helpers; diff_guard tests cover each line kind.",
+      "sha256": "4aff1c94464f29ee9cf74fc45dfdecc7fc4ed36f35cbf2b76d6e10e4a34e4e59"
+    },
+    {
+      "id": "COMP-f926bf764bce",
+      "code": "complexity/function",
+      "reason": "calibrate_score_threshold is one sweep over sorted scores that keeps tied items together and checks the bound at each step. Most branches are input checks that raise with a specific message.",
+      "sha256": "e8551c3ab0bfeb90156d5db4eedcbd161f86a55734dcb258f02e332b6cb2e437"
+    },
+    {
+      "id": "COUP-187bc40b07ac",
+      "code": "coupling/internal-leak",
+      "reason": "kernel is a set of public modules (agentic_evalkit.models, errors and others), not one package with an entry file. Direct imports are the documented API.",
+      "sha256": "3fda5313e39d390b6e7ec828d4ca8c7293a5e06ffef5ad7068ee650fc44e2572"
+    },
+    {
+      "id": "COUP-20c9dd3c62e6",
+      "code": "coupling/concentration",
+      "reason": "kernel is the shared base layer (ADR-0030). Every layer depending on it and it depending on nothing is the intended shape.",
+      "sha256": "3dc8059977da7e975eb2a1cd377a14aa08c8c5f5bec453ae4735a5d4eb34cffc"
+    },
+    {
+      "id": "COUP-28c254302620",
+      "code": "coupling/internal-leak",
+      "reason": "adapters is a layer grouping of public subpackages (ADR-0030), not one package with an entry file. Direct imports are the documented API.",
+      "sha256": "4bf5087b5d2f7930a72b47d840ba9ba9f578a0bd9ac8d0d67e7e04d3e0abb33b"
+    },
+    {
+      "id": "COUP-58d8177e42ca",
+      "code": "coupling/internal-leak",
+      "reason": "domain is a layer grouping of public subpackages (ADR-0030), not one package with an entry file. Direct imports are the documented API.",
+      "sha256": "2d6cfa12d45d11b9d2adaf5d45a67e7e72521d3ad814649eb64a186e2d11de6a"
+    },
+    {
+      "id": "COUP-5a47a81b77f0",
+      "code": "coupling/internal-leak",
+      "reason": "orchestration is a layer grouping of public modules (ADR-0030), not one package with an entry file.",
+      "sha256": "7f9a8b51875f6f5004598dfedec665085a49d1b8300ba11b4fbeb90b57809349"
+    },
+    {
+      "id": "COUP-5c618685ebc6",
+      "code": "coupling/concentration",
+      "reason": "domain holds the frozen models and ports (ADR-0030); adapters, orchestration and entry are meant to depend on it.",
+      "sha256": "df2cd81cb9db20ace51b4872d989eea54a92805938381df9133b8084b73a7a3b"
+    },
+    {
+      "id": "COUP-e2b089690c80",
+      "code": "coupling/internal-leak",
+      "reason": "entry groups cli/ and the package __init__ (ADR-0030); it has no entry file by design.",
+      "sha256": "a272f0f7ac726dd6d91d5d25cac28237e0afc9913fffd223f8d737a37a45b938"
+    }
+  ]
+}
