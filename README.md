@@ -170,7 +170,7 @@ See the [MLflow and Langfuse guide](docs/guides/mlflow-langfuse-bridge.md) for t
 
 ## Limitations and known gaps
 
-- **The PyPI release lags `main`.** Some documented features are not in 0.4.1. See [Project status](#project-status).
+- **The PyPI release lags `main`.** Some documented features may not be in the release on PyPI yet. See [Project status](#project-status).
 - **`init` only creates manifests for the two built-in presets.** Testing your own data from the CLI means writing the manifest by hand, and only the adapter and grader names listed above are accepted.
 - **`McpTarget` and `ClaudeAgentTarget` cannot be set in a manifest.** Use them from Python.
 - **Local datasets must live under the current working directory** when you use the CLI. Paths outside it are refused.
@@ -182,8 +182,8 @@ See the [MLflow and Langfuse guide](docs/guides/mlflow-langfuse-bridge.md) for t
 
 ## Project status
 
-- Current version: **0.4.1**, published on PyPI and set in `pyproject.toml`. Development status: Alpha.
-- These features are on `main` but not in the 0.4.1 release (see "Unreleased" in [CHANGELOG.md](CHANGELOG.md)): the `integrity` and `experiments` commands, `run --checkpoint-dir` / `--resume` / `--retry-interrupted`, the `field-map@1` adapter, local component factories, and conformal threshold calibration (`agentic_evalkit.graders.conformal`). To use them, install from source.
+- Development status: Alpha. The released version is the one [PyPI](https://pypi.org/project/agentic-evalkit/) shows. `pyproject.toml` can be ahead of it while a release waits for approval.
+- These features arrived in 0.5.0 (see [CHANGELOG.md](CHANGELOG.md)): the `integrity` and `experiments` commands, `run --checkpoint-dir` / `--resume` / `--retry-interrupted`, the `field-map@1` adapter, local component factories, and conformal threshold calibration (`agentic_evalkit.graders.conformal`). If PyPI still shows 0.4.1, install from source to use them.
 - Tests, linting, strict type checks, and a docs build run in CI on every pull request. CI requires at least 80% branch coverage. See the repository's GitHub Actions page for current results.
 
 ## Documentation
