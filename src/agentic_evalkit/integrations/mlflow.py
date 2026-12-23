@@ -411,21 +411,14 @@ def log_eval_run(
     try:
         # Tags are not repeated here: create_run above already wrote them,
         # and logging them twice would be two round trips to set the same
-        # values. Param is untyped upstream (mlflow.entities.Param takes
-        # bare `key, value`), which strict mypy reports as an untyped call
-        # into typed code -- a gap in MLflow's annotations, not a real type
-        # problem, so it is silenced narrowly rather than by loosening the
-        # checker for this module.
+        # values.
         client.log_batch(
             mlflow_run_id,
             metrics=[
                 Metric(key, value, logged_at, 0)
                 for key, value in _outcome_metrics(redacted).items()
             ],
-            params=[
-                Param(key, value)  # type: ignore[no-untyped-call]
-                for key, value in _manifest_params(redacted).items()
-            ],
+            params=[Param(key, value) for key, value in _manifest_params(redacted).items()],
         )
         # mode="json" so datetimes and enums land as strings the artifact
         # can be re-parsed from, rather than as Python objects json.dumps
