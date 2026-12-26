@@ -1,4 +1,4 @@
-"""Property-based tests for the interval and comparison helpers.
+"""Property-based tests for the interval, comparison and paired helpers.
 
 Derandomized with modest example counts so the suite stays hermetic and
 reproducible. The ``compare_runs`` symmetry property uses single-attempt runs,
@@ -28,6 +28,7 @@ from agentic_evalkit.models import (
 )
 from agentic_evalkit.stats.aggregate import clustered_interval, wilson_interval
 from agentic_evalkit.stats.compare import compare_runs
+from agentic_evalkit.stats.paired import mcnemar_exact_p
 
 _TOLERANCE = 1e-9
 _STARTED_AT = datetime(2026, 7, 2, 12, 0, 0, tzinfo=UTC)
@@ -168,3 +169,32 @@ def test_compare_runs_interval_is_ordered_and_within_unit_delta(
     right = _run("right", [b for _, b in pairs])
     result = compare_runs(left, right, bootstrap_samples=100, seed=seed)
     assert -1.0 <= result.lower_percentile <= result.upper_percentile <= 1.0
+
+
+# Counts of pairs only one system got right. Past 1,000 they also cover studies
+# too large for float powers of two.
+_discordant = st.integers(min_value=0, max_value=1200)
+
+
+@settings(derandomize=True, max_examples=100, deadline=None)
+@given(_discordant, _discordant)
+def test_mcnemar_p_value_is_the_same_when_the_systems_are_swapped(left: int, right: int) -> None:
+    assert mcnemar_exact_p(left, right) == mcnemar_exact_p(right, left)
+
+
+@settings(derandomize=True, max_examples=100, deadline=None)
+@given(
+    trailing=st.integers(min_value=0, max_value=600),
+    lead=st.integers(min_value=0, max_value=100),
+    extra=st.integers(min_value=1, max_value=100),
+)
+def test_more_one_sided_evidence_never_raises_the_mcnemar_p_value(
+    trailing: int, lead: int, extra: int
+) -> None:
+    # The extra pairs go to the system already level or ahead. Giving them to the
+    # trailing one would even out the result, which should raise the p-value.
+    ahead = trailing + lead
+    before = mcnemar_exact_p(trailing, ahead)
+    after = mcnemar_exact_p(trailing, ahead + extra)
+    # Exact: dividing two integers rounds correctly, so it keeps their order.
+    assert 0.0 <= after <= before <= 1.0
