@@ -63,7 +63,7 @@ This resolves the curated GSM8K preset from Hugging Face, runs five samples thro
   <div class="stat-label">ADRs</div>
 </div>
 <div class="stat-item">
-  <div class="stat-value">80%</div>
+  <div class="stat-value">90%</div>
   <div class="stat-label">Coverage gate, CI-enforced</div>
 </div>
 </div>

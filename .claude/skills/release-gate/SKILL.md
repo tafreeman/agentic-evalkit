@@ -30,7 +30,7 @@ skill executes them locally, in order, with one command per gate.
    ```
 
    (`pytest` deselects `live`-marked tests by default via `addopts`; the
-   coverage floor is 80% branch-aware and fails the run by itself.)
+   coverage floor is 90% branch-aware and fails the run by itself.)
 
 3. For a release, additionally run the offline release gates:
 

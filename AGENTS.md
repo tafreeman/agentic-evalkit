@@ -8,7 +8,7 @@ is being structurally hard to overclaim a result — treat every rule below as l
 
 ## Commands (always via `uv run`; PATH tools are unreliable here)
 
-- `uv run pytest -m "not live" --cov --cov-report=term-missing` — default suite is hermetic; 80% branch floor
+- `uv run pytest -m "not live" --cov --cov-report=term-missing` — default suite is hermetic; 90% branch floor
 - `uv run ruff check .` and `uv run ruff format --check .`
 - `uv run mypy` — strict
 - Full pre-PR matrix and release gates: see [CONTRIBUTING.md](CONTRIBUTING.md); one-shot release checks: `.Codex/skills/release-gate/`

@@ -28,7 +28,7 @@
 
 ## Conventions the reviewer should assume
 - Run everything through `uv run` (`pytest`, `ruff check`, `ruff format --check`, `mypy`); `mypy` is strict and scoped to the package by `pyproject.toml`.
-- Ruff line length is 100; the 80% coverage floor must not drop; keep `--cov-config=pyproject.toml` in `addopts`.
+- Ruff line length is 100; the 90% coverage floor must not drop; keep `--cov-config=pyproject.toml` in `addopts`.
 - Core seams (`Grader`, `ExecutionTarget`, `DatasetProvider`, `BenchmarkAdapter`, `Reporter`) are `@runtime_checkable` Protocols in their subpackage's `base.py`; `EvalRunner` constructs nothing, the CLI builds and injects.
 - Adding a report format means editing both `REPORTER_FORMATS` and `REDACTION_ROUTED_FORMATS` in `reporters/__init__.py`, by design.
 - A new ADR uses the seven-heading template and `Accepted` status (`tests/contract/test_adrs.py`); its mkdocs nav entry is not checked by CI.
