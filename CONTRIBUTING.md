@@ -32,7 +32,7 @@ uv run mypy
   CLI integration tests inject canned providers, and they fail immediately if
   they build the real provider catalog.
 - `tests/contract/test_live_test_boundary.py` enforces the `live` boundary.
-- Coverage must stay at or above 80% (`tool.coverage.report.fail_under` in
+- Coverage must stay at or above 90% (`tool.coverage.report.fail_under` in
   `pyproject.toml`), so new code needs unit, integration, or contract tests.
 
 ## Code style

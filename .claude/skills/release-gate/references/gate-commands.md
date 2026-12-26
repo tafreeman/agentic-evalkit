@@ -10,7 +10,7 @@ invocation touches the network.
 | Gate | Command | Proves | Typical failure |
 |------|---------|--------|-----------------|
 | sync | `uv sync --all-groups` | Lockfile and environment agree | Drifted `uv.lock`, missing interpreter |
-| tests + coverage | `uv run pytest --cov --cov-report=term-missing` | Behavior + 80% branch coverage floor | Failing test, or coverage below `fail_under` |
+| tests + coverage | `uv run pytest --cov --cov-report=term-missing` | Behavior + 90% branch coverage floor | Failing test, or coverage below `fail_under` |
 | lint | `uv run ruff check .` | Lint rules (E, F, I, B, UP, ASYNC, RUF) | Unused import, un-sorted imports |
 | format | `uv run ruff format --check .` | Canonical formatting | Any unformatted file |
 | types | `uv run mypy` | Strict typing over `agentic_evalkit` | Missing annotation, bad Optional handling |

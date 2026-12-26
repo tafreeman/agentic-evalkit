@@ -184,7 +184,7 @@ See the [MLflow and Langfuse guide](docs/guides/mlflow-langfuse-bridge.md) for t
 
 - Development status: Alpha. The released version is the one [PyPI](https://pypi.org/project/agentic-evalkit/) shows. `pyproject.toml` can be ahead of it while a release waits for approval.
 - These features arrived in 0.5.0 (see [CHANGELOG.md](CHANGELOG.md)): the `integrity` and `experiments` commands, `run --checkpoint-dir` / `--resume` / `--retry-interrupted`, the `field-map@1` adapter, local component factories, and conformal threshold calibration (`agentic_evalkit.graders.conformal`). If PyPI still shows 0.4.1, install from source to use them.
-- Tests, linting, strict type checks, and a docs build run in CI on every pull request. CI requires at least 80% branch coverage. See the repository's GitHub Actions page for current results.
+- Tests, linting, strict type checks, and a docs build run in CI on every pull request. CI requires at least 90% branch coverage. See the repository's GitHub Actions page for current results.
 
 ## Documentation
 
