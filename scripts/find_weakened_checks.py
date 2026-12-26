@@ -41,7 +41,9 @@ SKIP_NAMES = frozenset(
 SKIP_OWNERS = frozenset({"mark", "pytest", "unittest"})
 
 _FLOOR_KEY = re.compile(r"fail_under|floor")
-_EXEMPT_KEY = re.compile(r"ignore|exclude|omit|disable|allow_|filterwarnings")
+_EXEMPT_KEY = re.compile(r"ignore|exclude|omit|disable|(?<!dis)allow_|filterwarnings")
+#: mypy flags that `strict = true` turns on, or that only ever add checks.
+_STRICT_KEY = re.compile(r"^(disallow_|warn_|check_|strict|no_implicit_|extra_checks)")
 _EXEMPT_COMMENT = re.compile(
     r"#\s*(noqa|type:\s*ignore|mypy:|ruff:\s*noqa|pragma:\s*no (cover|branch)|nosec|gitleaks:allow)"
 )
@@ -114,7 +116,7 @@ def _is_floor(path: tuple[str, ...], value: Any) -> bool:
 
 def _adds_exemption(path: tuple[str, ...], value: Any) -> bool:
     if value is False:
-        return False
+        return path[1] == "mypy" and bool(_STRICT_KEY.search(path[-1]))
     return (
         "overrides" in path
         or any(_EXEMPT_KEY.search(part) for part in path)
@@ -143,7 +145,8 @@ def _markers(path: str, text: str) -> Iterator[tuple[str, str, str, int]]:
     """Yield ``(kind, identity, source line, line number)`` for each skip and exemption.
 
     The identity decides whether a marker is new. A comment is its own identity,
-    so editing or moving the code it sits on does not count as a new exemption.
+    so editing or moving the code it sits on does not count as a new exemption. A
+    skip is identified by its condition, so widening the condition does count.
     """
     if not path.endswith(".py"):
         return
@@ -154,16 +157,27 @@ def _markers(path: str, text: str) -> Iterator[tuple[str, str, str, int]]:
         yield "Python file could not be read", path, "syntax error", 1
         return
     lines = text.splitlines()
+    calls = {id(node.func): node for node in ast.walk(tree) if isinstance(node, ast.Call)}
     for node in ast.walk(tree):
         if isinstance(node, ast.Attribute) and node.attr in SKIP_NAMES:
             owner = node.value
             name = owner.attr if isinstance(owner, ast.Attribute) else getattr(owner, "id", "")
             if name in SKIP_OWNERS:
                 line = lines[node.lineno - 1].strip()
-                yield "Test skip added", line, line, node.lineno
+                yield "Test skip added", _skip_identity(node, calls), line, node.lineno
     for token in tokens:
         if token.type == tokenize.COMMENT and _EXEMPT_COMMENT.search(token.string):
             yield "Exemption added", token.string, token.line.strip(), token.start[0]
+
+
+def _skip_identity(marker: ast.Attribute, calls: Mapping[int, ast.Call]) -> str:
+    """The skip and its arguments, without the free-text ``reason``."""
+    call = calls.get(id(marker))
+    if call is None:
+        return ast.unparse(marker)
+    arguments = [ast.unparse(argument) for argument in call.args]
+    arguments += [ast.unparse(k.value) for k in call.keywords if k.arg != "reason"]
+    return f"{ast.unparse(marker)}({', '.join(arguments)})"
 
 
 def _config_findings(before: Mapping[str, str], after: Mapping[str, str]) -> Iterator[str]:

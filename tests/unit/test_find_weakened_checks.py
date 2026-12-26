@@ -69,6 +69,13 @@ def test_lowered_or_removed_floors_are_flagged(before: str, after: str, flagged:
         ("[tool.coverage.run]", '[tool.coverage.run]\nomit = ["src/x.py"]', True),
         ("[tool.coverage.run]\nbranch = true", "[tool.coverage.run]\nbranch = false", True),
         ("[tool.mypy]\nstrict = true", "[tool.mypy]", True),
+        # `strict = true` turns this on, so setting it to false relaxes it.
+        (
+            "[tool.mypy]\nstrict = true",
+            "[tool.mypy]\nstrict = true\ndisallow_untyped_defs = false",
+            True,
+        ),
+        ("[tool.mypy]", "[tool.mypy]\ndisallow_untyped_defs = true", False),
         (
             '[[tool.mypy.overrides]]\nmodule = ["a.*"]\nignore_missing_imports = true',
             '[[tool.mypy.overrides]]\nmodule = ["a.*", "b.*"]\nignore_missing_imports = true',
@@ -109,6 +116,17 @@ def test_added_skip_decorators_are_flagged(line: str) -> None:
 def test_added_skip_calls_are_flagged(line: str) -> None:
     after = {"tests/test_a.py": f"def test_a():\n    {line}\n"}
     assert len(checks.find_weakenings({}, after)) == 1
+
+
+def test_a_broader_condition_on_an_existing_skip_is_flagged() -> None:
+    source = (
+        'import pytest\n\nonly = pytest.mark.skipif(\n    {condition},\n    reason="{reason}",\n)\n'
+    )
+    before = {"tests/test_a.py": source.format(condition="1 > 2", reason="a")}
+    broader = {"tests/test_a.py": source.format(condition="True", reason="a")}
+    reworded = {"tests/test_a.py": source.format(condition="1 > 2", reason="b")}
+    assert len(checks.find_weakenings(before, broader)) == 1
+    assert checks.find_weakenings(before, reworded) == []
 
 
 @pytest.mark.parametrize(
