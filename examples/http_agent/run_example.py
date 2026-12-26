@@ -3,8 +3,8 @@
 Demonstrates evaluating a real HTTP agent endpoint through the public
 ``EvalRunner`` API with a custom adapter and an objective ``SchemaGrader``
 (design §9's schema/type/format validation step, ahead of any model
-judge). The CLI's ``run`` command only recognizes the two curated presets'
-adapter/grader names out of the box (``gsm8k@1`` / ``normalized-exact@1``);
+judge). The CLI's ``run`` command recognizes only its built-in adapter and
+grader names, plus any pair a manifest's ``components:`` file supplies;
 a custom adapter and grader such as this example's are wired up in Python,
 which is the fully general integration surface -- see
 docs/guides/http-agent-example.md.

@@ -33,12 +33,13 @@ every test runs.
 
 ## Run it
 
-```powershell
-uv run agentic-evalkit integrity runs/swe-001
+```bash
+agentic-evalkit integrity runs/swe-001
 ```
 
-The directory holds one canonical run report. The command also reads, when
-present:
+The directory must hold exactly one canonical run report, so give each run its
+own `--output-dir`. With none or several, the command exits `2`. It also reads,
+when present:
 
 - `tool_calls.jsonl`: one tool call per line, written by the runner against
   [`schemas/tool-call-record.v1.schema.json`](https://github.com/tafreeman/agentic-evalkit/blob/main/schemas/tool-call-record.v1.schema.json).
@@ -48,7 +49,9 @@ present:
   organized by sample identifier.
 - `artifacts/`: outputs that the runner spilled to disk. A patch stored there is
   read back and audited, and if it cannot be read, the sample is flagged
-  `patch_unavailable` rather than audited as empty.
+  `patch_unavailable` rather than audited as empty. The audit reads files
+  directly in `artifacts/`, where `experiments run` puts them. The one-off `run`
+  command uses a timestamped subfolder, so its spilled patches are flagged.
 
 The command writes `integrity_report.json` alongside the run report:
 

@@ -111,6 +111,9 @@ adapter: swebench-verified@1
 grader: swebench-harness@1
 ```
 
+Your target must return its fix as a unified diff under the `model_patch` or
+`patch` key of its output.
+
 With the extra installed and a reachable Docker daemon, `swebench-harness@1`
 runs the official harness for each instance and grades the real `resolved`
 verdict: `resolved=True` is a hard-gated `pass`, and `resolved=False` is a

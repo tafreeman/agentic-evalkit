@@ -148,8 +148,8 @@ Many evaluation frameworks tie dataset access, grading, and reporting to a speci
 - [HTTP agent example](guides/http-agent-example.md) shows how to evaluate a tool-using
   agent over HTTP
 - [MLflow & Langfuse bridge](guides/mlflow-langfuse-bridge.md) shows how to gate judge authority inside either platform
-- [Experiments](guides/experiments.md) shows how to validate, run, resume and compare saved multi-arm experiments (source install only, not in the 0.4.1 PyPI release)
-- [Integrity audit](guides/integrity.md) shows how to audit coding runs for known-fix lookups, test edits, and grader exploits (source install only)
+- [Experiments](guides/experiments.md) shows how to validate, run, resume and compare saved multi-arm experiments
+- [Integrity audit](guides/integrity.md) shows how to audit coding runs for known-fix lookups, test edits, and grader exploits
 - [Benchmark validity](guides/benchmark-validity.md) helps you decide what a result can claim before you run it
 </div>
 

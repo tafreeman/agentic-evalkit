@@ -6,23 +6,27 @@ that define provenance.  Each arm is either an EvalKit manifest or a pinned
 HELM preparation/evaluation request.  A run directory records immutable input
 identity, per-arm status, checksums, canonical native reports, and checkpoints.
 
-Experiments are on `main` but not in the 0.4.1 PyPI release, so run them from a
-source checkout, after `uv sync --all-groups` has set up the environment. Use
-the dedicated commands rather than the one-off `run` command:
+Experiments need `agentic-evalkit` 0.5.0 or newer. Use the dedicated commands
+rather than the one-off `run` command:
 
-```powershell
-uv run --no-sync agentic-evalkit experiments validate <experiment.yaml>
-uv run --no-sync agentic-evalkit experiments run <experiment.yaml> --run-dir <new-directory>
-uv run --no-sync agentic-evalkit experiments resume <run-directory>
-uv run --no-sync agentic-evalkit experiments status <run-directory> --json
-uv run --no-sync agentic-evalkit experiments compare <run-directory>
+```bash
+agentic-evalkit experiments validate <experiment.yaml>
+agentic-evalkit experiments run <experiment.yaml> --run-dir <new-directory>
+agentic-evalkit experiments resume <run-directory>
+agentic-evalkit experiments status <run-directory> --json
+agentic-evalkit experiments compare <run-directory>
 ```
 
 `resume` verifies the input identity and completed-report checksums before it
-does any work.  If the config, declared evidence, dataset, target source, or
-EvalKit source changes, start a new run directory.  `compare` accepts exactly
-two completed native arms.  It rejects HELM arms because HELM evidence has its
-own native schema and is not a task-grade result from EvalKit.
+does any work.  If the config, declared evidence, dataset, target source,
+EvalKit source, Python version, or platform changes, start a new run
+directory.  If an attempt was cut off partway, `resume` stops until you add
+`--retry-interrupted`, because the target may already have acted on it.  `run` and `resume` exit `5`
+when any native sample errored, timed out, was cancelled, or was unavailable.
+
+`compare` accepts exactly two completed native arms.  It rejects HELM arms
+because HELM evidence has its own native schema and is not a task-grade result
+from EvalKit.
 
 The McNemar p-value `compare` reports covers that one pair of arms.  If you
 compare several arms against one baseline, each p-value is unadjusted for the
@@ -34,8 +38,19 @@ p-value per arm in the same way.
 ## Native manifest arms
 
 A manifest arm can use `field-map@1` to project nested JSON into samples.
-Paths are literal map keys and zero-based list indexes.  The tiny tracked
-fixtures in the repository's `examples/experiments` directory
+Paths are literal map keys and zero-based list indexes:
+
+```yaml
+adapter: field-map@1
+grader: normalized-exact@1
+field_map:
+  sample_id: [case, id]         # optional; defaults to the row number
+  input:
+    question: [case, request, messages, 0, content]
+  reference: [oracle, answer]   # must be a single value, not a list or object
+```
+
+The tiny tracked fixtures in the repository's `examples/experiments` directory
 show two single-subprocess arms and a hand-off-shaped subprocess request.
 They are regression-only smoke fixtures, not capability evidence.
 
@@ -45,6 +60,16 @@ structured answer under `output`.  A local `components` factory is available
 when field mapping is insufficient; it must be an explicitly named trusted
 `.py` file and return `ComponentBundle(adapter, grader)`.  Validation never
 loads that factory, but execution does, so record its file as provenance.
+
+```yaml
+components:
+  path: my_components.py        # relative to the manifest
+  function: build_components    # the default name
+  config: {}                    # passed to the function as its one argument
+```
+
+Import `ComponentBundle` from `agentic_evalkit.components`.  The manifest still
+needs `adapter` and `grader` values, but the factory's pair replaces them.
 
 ## Benchmark eligibility
 

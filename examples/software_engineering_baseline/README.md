@@ -31,11 +31,14 @@ publishing comparative results, add multiple repositories and difficulty bands,
 run known-weak and known-capable sentinel targets, and demonstrate meaningful
 score spread within every track.
 
-Validate the catalog and fixture separation with:
+From the repository root, install the development dependencies and validate the
+catalog and fixture separation. The controls run pytest with this repository's
+settings, which need `pytest-cov`:
 
 ```powershell
-python examples/software_engineering_baseline/validate_cases.py
-python examples/software_engineering_baseline/validate_controls.py
+uv sync --all-groups
+uv run python examples/software_engineering_baseline/validate_cases.py
+uv run python examples/software_engineering_baseline/validate_controls.py
 ```
 
 The validators check schema shape, unique IDs, matching directories, required

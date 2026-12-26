@@ -47,8 +47,9 @@ as any other `agentic-evalkit` run, whatever the target kind.
 ## Running via the CLI
 
 `agentic-evalkit run eval.yaml` does not work for this example. The CLI `run`
-command resolves adapters and graders only from its built-in names (listed in
-the [CLI reference](../../docs/guides/cli-reference.md#run-an-evaluation)).
+command knows only its built-in adapter and grader names (listed in the
+[CLI reference](../../docs/guides/cli-reference.md#run-an-evaluation)), plus any
+pair that a manifest's `components:` file supplies.
 This example's `http-agent-questions@1` adapter and `agent-response-schema@1`
 grader are built in Python, so `run_example.py` is how it executes. `eval.yaml`
 remains a reference for the `target` block when you use a built-in adapter and
