@@ -86,6 +86,12 @@ def test_lowered_or_removed_floors_are_flagged(before: str, after: str, flagged:
             '[tool.pytest.ini_options]\naddopts = "--strict-markers --ignore=tests/unit"',
             True,
         ),
+        # A command-line floor overrides `fail_under`.
+        (
+            '[tool.pytest.ini_options]\naddopts = "--strict-markers"',
+            '[tool.pytest.ini_options]\naddopts = "--strict-markers --cov-fail-under=0"',
+            True,
+        ),
         ('[project]\nversion = "1"', '[project]\nversion = "2"', False),
     ],
 )

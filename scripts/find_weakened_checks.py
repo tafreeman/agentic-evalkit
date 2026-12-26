@@ -120,7 +120,10 @@ def _adds_exemption(path: tuple[str, ...], value: Any) -> bool:
     return (
         "overrides" in path
         or any(_EXEMPT_KEY.search(part) for part in path)
-        or (path[-1] == "addopts" and bool(re.search(r"--(ignore|deselect|no-cov)", str(value))))
+        or (
+            path[-1] == "addopts"
+            and bool(re.search(r"--(ignore|deselect|no-cov|cov-fail-under)", str(value)))
+        )
     )
 
 
