@@ -91,6 +91,9 @@ jobs:
           /tmp/agentic-evalkit-smoke/bin/agentic-evalkit --help
 
   secrets:
+    # Required by the protect-main ruleset under this exact name: a pull request
+    # cannot merge while it fails, and renaming it here without changing the
+    # ruleset leaves every pull request waiting for a check that never reports.
     name: secrets (gitleaks)
     runs-on: ubuntu-latest
     steps:
