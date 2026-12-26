@@ -138,6 +138,23 @@ source = ["agentic_evalkit"]
 fail_under = 90
 show_missing = true
 
+# Mutation testing, run monthly by .github/workflows/mutation.yml and never on
+# pull requests. To cover another module, add it to `only_mutate`, add the tests
+# that exercise it, and give it a floor below.
+[tool.mutmut]
+source_paths = ["src"]
+only_mutate = ["src/agentic_evalkit/stats/paired.py"]
+pytest_add_cli_args_test_selection = [
+  "tests/unit/stats",
+  "tests/unit/test_experiment_comparison.py",
+  "tests/unit/test_study_compare.py",
+]
+
+# Percentage of mutants the tests must catch in each module. Only raise these;
+# the monthly job opens an issue with the new value when a module beats its floor.
+[tool.mutation-floors]
+"agentic_evalkit.stats.paired" = 89.4
+
 [tool.ruff]
 target-version = "py311"
 line-length = 100
