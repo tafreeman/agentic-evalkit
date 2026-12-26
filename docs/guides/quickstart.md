@@ -127,9 +127,9 @@ agentic-evalkit compare run-a.json run-b.json --bootstrap-samples 1000 --seed 0
 
 `compare` rejects incompatible runs (different dataset revision, adapter,
 grader, target, sampling policy, or attempt count) and lists every mismatch
-instead of producing a misleading delta. It does not check that both runs used
-the same sample selection, because it compares only the samples they share, so
-check the printed `paired=` count against what you expected.
+instead of producing a misleading delta. Runs with different sample
+selections are not refused. `compare` uses only the samples they share and
+prints a warning that counts the ones it left out.
 
 ## Provider failures print an error code, not a traceback
 
@@ -154,5 +154,4 @@ traceback only with `--debug`. See the [exit codes](cli-reference.md#exit-codes)
 - [SWE-bench](swebench.md): the coding-agent preset and its harness boundary.
 - [HTTP agent example](http-agent-example.md): a worked example with an
   HTTP-based agent.
-- [Experiments](experiments.md): saved multi-arm experiments (not in the 0.4.1
-  PyPI release; install from source).
+- [Experiments](experiments.md): saved multi-arm experiments.

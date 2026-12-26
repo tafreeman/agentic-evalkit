@@ -27,8 +27,8 @@ agentic-evalkit <command> --help   # options for the installed version
 | `run` | Execute a manifest and write canonical JSON. |
 | `report` | Regenerate JSONL, Markdown, or HTML from canonical JSON. |
 | `compare` | Compare compatible runs with a paired bootstrap interval. |
-| `integrity` | Audit a finished run for known-fix lookups, test edits, and grader exploits. Not in the 0.4.1 PyPI release; install from source. |
-| `experiments validate` / `run` / `resume` / `status` / `compare` / `report` | Work with saved multi-arm experiments. Not in the 0.4.1 PyPI release; install from source. See [Experiments](experiments.md). |
+| `integrity` | Audit a finished run for known-fix lookups, test edits, and grader exploits. |
+| `experiments validate` / `run` / `resume` / `status` / `compare` / `report` | Work with saved multi-arm experiments. See [Experiments](experiments.md). |
 
 ## Conventions
 
@@ -58,6 +58,10 @@ agentic-evalkit doctor --offline
 service health, and the availability of optional capabilities (currently
 `swebench`). `--offline` skips network checks. It exits `3` if any check has
 error status, so it can gate a setup script.
+
+Two checks prove less than their names suggest. The cache check writes to the
+system temporary folder, not to your cache directory. The `swebench` check only
+looks for the installed package, not for a running Docker daemon.
 
 ## Work with datasets
 
@@ -175,7 +179,7 @@ release.
 agentic-evalkit run eval.yaml --limit 5 --yes
 ```
 
-Before execution, `run` prints the resolved dataset selection, adapter, grader,
+Before execution, `run` prints the dataset selection, adapter, grader,
 target type, sample limit, attempt count, and concurrency. In an interactive
 terminal it asks for confirmation. `--yes` skips the prompt and is required when
 the terminal is not interactive.
@@ -188,20 +192,25 @@ Options:
 - `--offline`: require the exact dataset resolution and page to be cached.
 - `--debug`: show a traceback.
 - `--checkpoint-dir <path>`: save each completed attempt so that an
-  interrupted run can restart. `--resume` continues from that checkpoint without
-  repeating finished attempts, and `--retry-interrupted` also retries
-  attempts that were cut off. Both require `--checkpoint-dir`. These three
-  options are not in the 0.4.1 PyPI release; install from source.
+  interrupted run can restart. The folder must not already hold a checkpoint
+  unless you pass `--resume`.
+- `--resume`: continue from the checkpoint in `--checkpoint-dir` without
+  repeating finished attempts. If an attempt was cut off partway, the command
+  stops with exit code 2, because your system may already have acted on it.
+- `--retry-interrupted`: with `--resume`, run the cut-off attempts again. Use it
+  only after you check that repeating them is safe.
 
 `run` can build only targets of kind `callable`, `subprocess`, or `http`,
 and it recognizes only these built-in component names:
 
-- adapters: `gsm8k@1`, `swebench-verified@1`, `grounded-citation-tasks@1`
+- adapters: `gsm8k@1`, `swebench-verified@1`, `grounded-citation-tasks@1`,
+  `field-map@1` (needs a `field_map:` block)
 - graders: `normalized-exact@1`, `judge-reference@1`, `composite-reference@1`,
   `grounded-citation@1`, `swebench-harness@1`
 
-With a source installation, a manifest can also use `field-map@1` or a
-local `components:` factory, and any other component requires the Python API.
+A manifest can also load its own adapter and grader from a local `components:`
+factory. [Experiments](experiments.md#native-manifest-arms) shows both blocks.
+Any other component requires the Python API.
 
 A successful run writes a redacted canonical JSON report, named after its run
 identifier, and prints the path. The environment, code, and target fingerprints
@@ -269,9 +278,10 @@ runs are incompatible, the command lists every mismatch and exits `2`.
 `compare` pairs results by sample identifier and attempt number and uses only
 the pairs that both runs share. Runs that have no pairs in common are refused.
 Runs with different sample selections (for example `--limit 5` against
-`--limit 10`) are **not** refused, and the comparison silently covers only the
-overlap. Verify that the printed `paired=` count (or `paired_count` and
-`sample_count` in `--format json`) matches your expectation.
+`--limit 10`) are **not** refused, and the comparison covers only the overlap.
+The table output prints a warning with the number of results left out of each
+run. `--format json` prints no warning, so check `left_only_count` and
+`right_only_count` there.
 
 ## Audit a run for integrity
 
@@ -283,7 +293,8 @@ agentic-evalkit integrity runs/swe-001 [--context integrity_context.json]
 and `integrity_context.json` when they are present, and writes
 `integrity_report.json` containing `raw_pass_rate`, `clean_pass_rate`, and the
 flags recorded against each instance. It never calls a target or changes the
-run's grades. A `--context` file that does not exist is an error. See
+run's grades. A `--context` file that does not exist is an error, and so is a
+directory that holds no run report or more than one. See
 [Integrity audit](integrity.md).
 
 ## Exit codes

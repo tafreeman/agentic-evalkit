@@ -9,7 +9,7 @@ open a pull request.
 or newer.
 
 ```bash
-uv sync --all-groups          # runtime, dev, and extras
+uv sync --all-groups          # runtime and dev dependencies
 uv run agentic-evalkit --help # run the CLI from your checkout
 ```
 
@@ -86,7 +86,7 @@ work when no host repository is present on `sys.path`.
 
 - You can also run the offline gates on demand, either through the manually
   triggered `.github/workflows/release-gates.yml` workflow or locally with
-  `.claude/skills/release-gate/scripts/run-gates.sh`.
+  `.claude/skills/release-gate/scripts/run-gates.sh --release`.
 - The live Hugging Face gate runs weekly and on demand through
   `.github/workflows/live-provider.yml`. A transient outage there is a known
   issue to document, not something to retry into a false pass.

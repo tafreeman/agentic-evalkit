@@ -100,7 +100,7 @@ agentic-evalkit datasets preview hf:openai/gsm8k --config main --split test --li
 ### Private and gated datasets
 
 The provider uses the standard Hugging Face credential order: the `HF_TOKEN`
-environment variable, or a token stored by `huggingface-cli login` or
+environment variable, or a token stored by `hf auth login` or
 `huggingface_hub.login()`. No `agentic-evalkit`-specific setup is needed. Set
 `HF_TOKEN` before running the CLI or constructing `HuggingFaceDatasetProvider`,
 and access follows the Hub's usual rules.
@@ -128,14 +128,14 @@ entries. Every entry has a manifest and checksum, and corruption raises a typed
 
 ```bash
 agentic-evalkit datasets pull hf:openai/gsm8k --config main --split test --limit 100
-agentic-evalkit datasets preview hf:openai/gsm8k --config main --split test --offline
+agentic-evalkit datasets preview hf:openai/gsm8k --config main --split test --limit 100 --offline
 ```
 
 `pull` records an immutable cache entry at the resolved revision. It is a
 snapshot, not a "keep this dataset up to date" operation. `--offline` serves
-only exact, previously cached pages and never contacts a provider. An uncached
-page raises `OfflineCacheMiss`; it does not return nothing or fall back to the
-network.
+only exact, previously cached pages (same offset and limit) and never contacts a
+provider. An uncached page raises `OfflineCacheMiss`; it does not return nothing
+or fall back to the network.
 
 The cache lives in the platform user-cache directory by default
 (`%LOCALAPPDATA%` on Windows, `$XDG_CACHE_HOME` or `~/.cache` elsewhere). Set

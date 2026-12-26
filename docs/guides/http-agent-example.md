@@ -51,7 +51,10 @@ timeout_seconds: 60.0
 ```
 
 An expired deadline maps to `ExecutionStatus.TIMEOUT`, counted separately from
-`error`. A slow endpoint and a broken endpoint are different failures. In a
+`error`. A slow endpoint and a broken endpoint are different failures. One limit
+applies on top: the CLI's HTTP client waits at most 30 seconds for a response,
+then retries, then records an `error`. If your agent needs longer, build
+`HttpTarget` in Python with your own `httpx.AsyncClient`. In a
 Python integration, pass your own header-provider callback to
 `HttpTarget(headers=...)`. `Authorization` headers are redacted from every
 recorded evidence field either way. See [Targets](targets.md).
@@ -107,9 +110,10 @@ report: .../<run_id>.json
 ```
 
 Do not run `agentic-evalkit run eval.yaml` for this example. The CLI knows only
-its built-in adapter and grader names, and this example uses its own
-(`http-agent-questions@1` and `agent-response-schema@1`), so the CLI stops with
-exit code 2. `eval.yaml` only shows the shape of an HTTP `target` block. See the
+its built-in adapter and grader names, plus any pair that a `components:` file
+supplies. This example builds its own in Python (`http-agent-questions@1` and
+`agent-response-schema@1`), so the CLI stops with exit code 2. `eval.yaml` only
+shows the shape of an HTTP `target` block. See the
 [example's README](https://github.com/tafreeman/agentic-evalkit/tree/main/examples/http_agent).
 
 The report has the same canonical JSON shape as for any other target

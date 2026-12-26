@@ -123,9 +123,11 @@ secrets out of manifests, run artifacts, and version control.
   an error.
 - **Retries.** Only connection failures and HTTP 429/502/503/504 are retried,
   with bounded exponential backoff that honors a server `Retry-After` header.
-  Validation errors and other 4xx responses are never retried.
+  Validation errors and other 4xx or 5xx responses are never retried.
 - **Timeouts.** An expired deadline maps to `ExecutionStatus.TIMEOUT`, distinct
-  from a connection or application error.
+  from a connection or application error. The CLI's HTTP client also has a fixed
+  30-second limit on waiting for a response. A slower response is retried, then
+  recorded as an `error`, even if the manifest's `timeout_seconds` is higher.
 - **Redaction.** `Authorization` and `Proxy-Authorization` headers are replaced
   with `***redacted***` in every recorded evidence field.
 

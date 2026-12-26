@@ -41,7 +41,7 @@ than using either. That is why the response to MLflow is a bridge
 These frameworks solve the evaluation workflow problem well, while this package
 targets evaluation validity, which means making a result hard to overclaim by
 construction. None of the frameworks above documents the five controls below as
-a core concept. All five ship in the current PyPI release (0.4.1), and the
+a core concept. All five ship in the PyPI release, and the
 [CHANGELOG](https://github.com/tafreeman/agentic-evalkit/blob/main/CHANGELOG.md)
 shows when each one landed.
 
