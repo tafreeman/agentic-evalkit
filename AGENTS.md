@@ -83,5 +83,5 @@ CLI surface: `doctor`, `init`, `validate`, `run`, `compare`, `report`, `calibrat
 - `datasets/_cache_io.py` retries **exactly** `PermissionError` and `FileNotFoundError` (Windows `Path.replace()` sharing violations) and deliberately lets every other `OSError` propagate — broadening to `except OSError` would be a bug.
 - Do not remove `--cov-config=pyproject.toml` from addopts (pytest-cov #479 / coveragepy #512 combine crash).
 - Live jobs that skip everything are treated as failures: `live-swebench.yml` parses the JUnit XML and fails unless both fidelity tests actually ran.
-- Only `ci.yml` runs on `pull_request` — it is the sole merge-blocking workflow. Release gates are workflow_dispatch-only; live lanes are cron. Pre-commit is **gitleaks only**, so a locally clean commit can still be red.
+- Merge-blocking checks are the ones the `protect-main` ruleset requires, all from `ci.yml`; other pull-request workflows (audit, CodeQL, workflow lint) report without blocking the merge. Release gates are workflow_dispatch-only; live lanes are cron. Pre-commit is **gitleaks only**, so a locally clean commit can still be red.
 - `docs/codebase/*.md` exists locally and reads like tracked guidance, but is gitignored and mkdocs-excluded — do not cite it as policy.
