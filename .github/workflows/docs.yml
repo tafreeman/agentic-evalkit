@@ -7,7 +7,9 @@
 name: docs
 
 on:
-  workflow_run:
+  # Safe here: the build job accepts only successful push runs from this
+  # repository, so a fork cannot reach the deployment.
+  workflow_run:  # zizmor: ignore[dangerous-triggers]
     workflows: ["CI"]
     types: [completed]
     branches: [main]
@@ -42,6 +44,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
+          persist-credentials: false
           # Check out the exact commit CI passed on, not whatever main points at
           # now. `workflow_run` events carry the triggering run's SHA, and main can
           # move between CI finishing and this job starting.

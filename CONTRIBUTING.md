@@ -97,10 +97,10 @@ work when no host repository is present on `sys.path`.
 2. Make focused, test-first commits.
 3. Run the checks above.
 4. Open a pull request that describes the change and the tests that cover it.
-5. If the change lowers a floor, skips a test, adds an exemption such as `# noqa`,
-   or edits a workflow, add a line to the description that starts with
-   `Weakened check:` and gives the reason. CI labels these pull requests
-   `weakens-check`.
+5. Add a line that starts with `Weakened check:` and states the reason when the
+   change lowers a floor, skips a test, adds an exemption such as `# noqa`, or
+   edits a workflow or other check configuration. CI identifies these pull
+   requests and applies the `weakens-check` label.
 
 If you are an AI coding agent, read [AGENTS.md](AGENTS.md).
 The ADRs (architecture decision records) under `docs/adr/` govern design

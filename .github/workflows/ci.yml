@@ -32,6 +32,8 @@ jobs:
             python-version: "3.14"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install uv
         uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
@@ -58,6 +60,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install uv
         uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
@@ -75,6 +79,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install uv
         uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
@@ -99,6 +105,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
+          persist-credentials: false
           fetch-depth: 0
 
       # The binary is run directly, not through gitleaks-action: the action
@@ -118,11 +125,11 @@ jobs:
           tar -xzf "${RUNNER_TEMP}/gitleaks.tar.gz" -C "${RUNNER_TEMP}" gitleaks
 
       - name: Scan full history
-        run: ${RUNNER_TEMP}/gitleaks git . --redact --no-banner --verbose --log-opts="--full-history --all -m"
+        run: '"${RUNNER_TEMP}/gitleaks" git . --redact --no-banner --verbose --log-opts="--full-history --all -m"'
 
       # The history scan passes `-m` (with gitleaks' own default flags) because
       # `git log -p` prints no patch for a merge commit, which would hide a secret
       # added while resolving a conflict and removed later. Scan the checked-out
       # tree too, which is the merge result on a PR.
       - name: Scan checked-out files
-        run: ${RUNNER_TEMP}/gitleaks dir . --redact --no-banner --verbose
+        run: '"${RUNNER_TEMP}/gitleaks" dir . --redact --no-banner --verbose'
