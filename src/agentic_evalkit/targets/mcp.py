@@ -3,7 +3,7 @@
 MCP (the Model Context Protocol) exposes tools behind a server process
 that speaks JSON-RPC 2.0 over its standard input and output -- one
 compact JSON object per line ("stdio framing"). Calling one tool takes
-exactly three client frames: an ``initialize`` request that proposes a
+three client frames: an ``initialize`` request that proposes a
 protocol revision, a ``notifications/initialized`` notice telling the
 server the handshake is complete, and a single ``tools/call`` request
 naming the tool and its arguments.
@@ -47,29 +47,13 @@ wire-identical across the known 2024-11-05 / 2025-03-26 / 2025-06-18 /
 2025-11-25 revisions. Gating on the echoed string would add failure
 modes without protecting anything.
 
-That "newest revision it knows" is 2025-11-25, not the newest revision
-MCP has published. 2025-11-25 is the last of the *handshake-based*
-revisions -- the ones this client's three-frame exchange is built on --
-and its additions are all optional or gated behind client capabilities
-this client never advertises, so proposing it claims nothing untrue.
-The 2026-07-28 revision deleted the handshake outright: there is no
-``initialize``, each request instead carries its own version in
-``_meta["io.modelcontextprotocol/protocolVersion"]``, servers must
-implement a ``server/discover`` RPC, and an unsupported version comes
-back as ``UnsupportedProtocolVersionError`` (code -32022). Sending
-2026-07-28 *inside an* ``initialize`` *frame* would be self-contradictory
--- naming a revision in which the frame carrying it does not exist -- so
-this client stays honestly on the handshake era. Speaking 2026-07-28
-means implementing that handshake-free exchange, which is a separate
-decision, not a wider constant.
-
-One consequence is worth stating plainly: against a server that
-implements *only* 2026-07-28, this client fails. It opens with
-``initialize``, which such a server does not define, and it has no
-fall-forward path. That failure surfaces through the normal taxonomy (a
-JSON-RPC error, or ``ServerExited``) rather than silently, and it is the
-outcome the specification itself predicts for a handshake-era client
-meeting a handshake-free server.
+That "newest revision it knows" is 2025-11-25, the last one with a
+handshake. The 2026-07-28 revision has no ``initialize``: each request
+names its own version in ``_meta``. So the client opens with
+``initialize`` and, only if the server rejects it, asks
+``server/discover`` which revisions it supports. A server that lists
+2026-07-28 then gets its one ``tools/call`` without a handshake. Any
+other answer reports the original ``initialize`` error (ADR-0031).
 
 Like the sibling subprocess fingerprint, the full argument vector (and
 any fixed tool name) is hashed into the target fingerprint rather than
@@ -99,15 +83,18 @@ if TYPE_CHECKING:
     from pydantic import JsonValue
 
 _PROTOCOL_VERSION: Final[str] = "1"  # target-protocol version: fingerprint + clientInfo.version
-# Newest handshake-based MCP revision (see the module docstring for why this
-# deliberately stops short of the handshake-free 2026-07-28 revision).
+# Newest MCP revision with a handshake, proposed in ``initialize``.
 _MCP_PROTOCOL_VERSION: Final[str] = "2025-11-25"
+# The revision without a handshake, used when a server rejects ``initialize``.
+_STATELESS_PROTOCOL_VERSION: Final[str] = "2026-07-28"
+_META_PREFIX: Final[str] = "io.modelcontextprotocol/"
 _CLIENT_NAME: Final[str] = "agentic-evalkit"
 _JSONRPC_VERSION: Final[str] = "2.0"
-# The whole exchange is exactly two client requests, so their ids are fixed
+# The exchange has at most three client requests, so their ids are fixed
 # constants rather than a counter.
 _INITIALIZE_REQUEST_ID: Final[int] = 1
 _TOOLS_CALL_REQUEST_ID: Final[int] = 2
+_DISCOVER_REQUEST_ID: Final[int] = 3
 _JSONRPC_METHOD_NOT_FOUND: Final[int] = -32601
 _ALLOWED_INPUT_KEYS: Final[frozenset[str]] = frozenset({"tool", "arguments"})
 _FIXED_TOOL_INPUT_KEYS: Final[frozenset[str]] = frozenset({"arguments"})
@@ -117,6 +104,9 @@ _MS_PER_SECOND: Final[float] = 1000.0
 # server that closed stdout because it exited reports its code almost
 # immediately, and one that closed stdout while staying alive never will.
 _EXIT_CODE_WAIT_SECONDS: Final[float] = 1.0
+# The longest wait for ``server/discover``. The server is running and has just
+# answered ``initialize``, so silence means that it ignores unknown methods.
+_DISCOVER_TIMEOUT_SECONDS: Final[float] = 5.0
 
 
 def _fingerprint(command: tuple[str, ...], tool_name: str | None) -> str:
@@ -178,14 +168,37 @@ def _initialized_notification() -> dict[str, "JsonValue"]:
     return {"jsonrpc": _JSONRPC_VERSION, "method": "notifications/initialized"}
 
 
-def _call_frame(tool: str, arguments: dict[str, "JsonValue"]) -> dict[str, "JsonValue"]:
+def _stateless_meta() -> dict[str, "JsonValue"]:
+    """What every request must carry when there was no handshake."""
+    return {
+        f"{_META_PREFIX}protocolVersion": _STATELESS_PROTOCOL_VERSION,
+        f"{_META_PREFIX}clientInfo": {"name": _CLIENT_NAME, "version": _PROTOCOL_VERSION},
+        f"{_META_PREFIX}clientCapabilities": {},
+    }
+
+
+def _discover_frame() -> dict[str, "JsonValue"]:
+    return {
+        "jsonrpc": _JSONRPC_VERSION,
+        "id": _DISCOVER_REQUEST_ID,
+        "method": "server/discover",
+        "params": {"_meta": _stateless_meta()},
+    }
+
+
+def _call_frame(
+    tool: str, arguments: dict[str, "JsonValue"], *, stateless: bool = False
+) -> dict[str, "JsonValue"]:
     # ``arguments`` is always sent as an object, never omitted, so servers
     # that require the member see a consistent shape.
+    params: dict[str, JsonValue] = {"name": tool, "arguments": arguments}
+    if stateless:
+        params["_meta"] = _stateless_meta()
     return {
         "jsonrpc": _JSONRPC_VERSION,
         "id": _TOOLS_CALL_REQUEST_ID,
         "method": "tools/call",
-        "params": {"name": tool, "arguments": arguments},
+        "params": params,
     }
 
 
@@ -337,6 +350,54 @@ def _apply_initialize_response(
     )
 
 
+async def _open_exchange(
+    stdout: asyncio.StreamReader,
+    stdin: asyncio.StreamWriter,
+    process: "asyncio.subprocess.Process",
+    *,
+    max_bytes: int,
+    deadline: float | None,
+    environment_metadata: dict[str, "JsonValue"],
+) -> bool:
+    """Agree on a revision with the server; return whether it is stateless.
+
+    Raises the ``initialize`` error when ``server/discover`` does not lead
+    anywhere, because that error is the one that explains the failure. The
+    wait takes at most half of the time left before ``deadline`` (event loop
+    time), so the sample's own timeout cannot replace that error.
+    """
+    await _write_frames(stdin, _encode_frame(_initialize_frame()))
+    response = await _await_response(
+        stdout, stdin, process, expected_id=_INITIALIZE_REQUEST_ID, max_bytes=max_bytes
+    )
+    if response.get("error") is not None:
+        discovered: JsonValue = None
+        wait = _DISCOVER_TIMEOUT_SECONDS
+        if deadline is not None:
+            wait = min(wait, (deadline - asyncio.get_running_loop().time()) / 2)
+        with contextlib.suppress(_ProtocolError, TimeoutError):
+            async with asyncio.timeout(wait):
+                await _write_frames(stdin, _encode_frame(_discover_frame()))
+                answer = await _await_response(
+                    stdout, stdin, process, expected_id=_DISCOVER_REQUEST_ID, max_bytes=max_bytes
+                )
+                discovered = answer.get("result")
+        if isinstance(discovered, dict):
+            supported = discovered.get("supportedVersions")
+            if isinstance(supported, list) and _STATELESS_PROTOCOL_VERSION in supported:
+                meta = discovered.get("_meta")
+                server_info = (
+                    meta.get(f"{_META_PREFIX}serverInfo") if isinstance(meta, dict) else None
+                )
+                environment_metadata["server_info"] = (
+                    server_info if isinstance(server_info, dict) else {}
+                )
+                environment_metadata["protocol_version"] = _STATELESS_PROTOCOL_VERSION
+                return True
+    _apply_initialize_response(response, environment_metadata)
+    return False
+
+
 class McpTarget:
     """Spawns an MCP stdio server per sample and makes exactly one tools/call."""
 
@@ -380,13 +441,14 @@ class McpTarget:
         tool_call_record: list[dict[str, JsonValue]] = []
         environment_metadata: dict[str, JsonValue] = {}
         try:
-            async with asyncio.timeout(timeout_seconds):
+            async with asyncio.timeout(timeout_seconds) as limit:
                 return await self._run_exchange(
                     sample,
                     attempt=attempt,
                     started_at=started_at,
                     tool=tool,
                     arguments=arguments,
+                    deadline=limit.when(),
                     tool_call_record=tool_call_record,
                     environment_metadata=environment_metadata,
                 )
@@ -450,6 +512,7 @@ class McpTarget:
         started_at: datetime,
         tool: str,
         arguments: dict[str, "JsonValue"],
+        deadline: float | None,
         tool_call_record: list[dict[str, "JsonValue"]],
         environment_metadata: dict[str, "JsonValue"],
     ) -> NormalizedExecutionResult:
@@ -485,25 +548,23 @@ class McpTarget:
                 _drain_stderr(stderr, max_bytes=self._max_stderr_bytes)
             )
             try:
-                await _write_frames(stdin, _encode_frame(_initialize_frame()))
-                initialize_response = await _await_response(
+                stateless = await _open_exchange(
                     stdout,
                     stdin,
                     process,
-                    expected_id=_INITIALIZE_REQUEST_ID,
                     max_bytes=self._max_output_bytes,
+                    deadline=deadline,
+                    environment_metadata=environment_metadata,
                 )
-                _apply_initialize_response(initialize_response, environment_metadata)
-                # Frames 2 and 3 go out together, but only after the id-1
-                # response arrived -- MCP forbids pipelining them ahead of
-                # a completed handshake.
-                call_frame = _call_frame(tool, arguments)
+                # The initialized notice and the call go out together, but
+                # only after the id-1 response arrived -- MCP forbids
+                # pipelining them ahead of a completed handshake.
+                notice = b"" if stateless else _encode_frame(_initialized_notification())
+                call_frame = _call_frame(tool, arguments, stateless=stateless)
                 # Recorded before the flush so a pipe death during the
                 # send still reports the call as attempted.
                 tool_call_record.append({"name": tool, "arguments": arguments})
-                await _write_frames(
-                    stdin, _encode_frame(_initialized_notification()) + _encode_frame(call_frame)
-                )
+                await _write_frames(stdin, notice + _encode_frame(call_frame))
                 call_response = await _await_response(
                     stdout,
                     stdin,

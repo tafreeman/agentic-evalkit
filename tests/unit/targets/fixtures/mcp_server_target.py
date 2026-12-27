@@ -40,8 +40,25 @@ def _happy(request_id, name, arguments):
     _result(request_id, {"content": [{"type": "text", "text": text}], "isError": False})
 
 
+# Modes that answer server/discover, and the revisions they say they support.
+DISCOVER_VERSIONS = {"stateless": ["2026-07-28"], "stateless_newer": ["2099-01-01"]}
+META = "io.modelcontextprotocol/"
+
+
+def _handle_discover(frame):
+    result = {
+        "supportedVersions": DISCOVER_VERSIONS[MODE],
+        "capabilities": {"tools": {}},
+        "_meta": {META + "serverInfo": {"name": "stateless-fixture", "version": "0"}},
+    }
+    _result(frame["id"], result)
+
+
 def _handle_initialize(frame):
-    if MODE == "init_error":
+    if MODE in DISCOVER_VERSIONS:
+        _error(frame["id"], -32601, "no handshake here")
+        return
+    if MODE.startswith("init_error"):
         _error(frame["id"], -32603, "init refused")
         return
     if MODE == "bad_init_result":
@@ -80,6 +97,15 @@ def _handle_tools_call(frame):
     request_id = frame["id"]
     name = frame["params"]["name"]
     arguments = frame["params"]["arguments"]
+    if MODE == "stateless":
+        # A server without a handshake must reject a call that does not name
+        # its revision and the client's capabilities.
+        meta = frame["params"].get("_meta", {})
+        if meta.get(META + "protocolVersion") != "2026-07-28" or not isinstance(
+            meta.get(META + "clientCapabilities"), dict
+        ):
+            _error(request_id, -32602, "missing _meta")
+            return
     if MODE == "tool_error":
         blocks = [{"type": "text", "text": "tool exploded"}]
         _result(request_id, {"content": blocks, "isError": True})
@@ -159,4 +185,8 @@ for raw_line in sys.stdin:
         _handle_initialize(frame)
     elif method == "tools/call":
         _handle_tools_call(frame)
+    elif method == "server/discover" and MODE in DISCOVER_VERSIONS:
+        _handle_discover(frame)
+    elif "id" in frame and MODE != "init_error_then_silent":
+        _error(frame["id"], -32601, "Method not found")
     # Notifications (e.g. notifications/initialized) need no reply.

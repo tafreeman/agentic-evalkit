@@ -77,8 +77,9 @@ ADR_DIR = Path("docs/adr")
 #: grades UNAVAILABLE, never FAIL, and is wired only through a hard
 #: gate), and 0029 (redaction package boundary -- secret-scrubbing lives
 #: in its own package that depends only on the model kernel, and within
-#: the package only the CLI imports the report writers). Each prefix matches
-#: exactly one file under docs/adr/.
+#: the package only the CLI imports the report writers), and 0031 (MCP servers
+#: with no handshake -- supersedes 0023's limit to handshake revisions). Each
+#: prefix matches exactly one file under docs/adr/.
 REQUIRED_ADR_PREFIXES = (
     "0001",
     "0002",
@@ -110,6 +111,7 @@ REQUIRED_ADR_PREFIXES = (
     "0028",
     "0029",
     "0030",
+    "0031",
 )
 
 #: The six section headings every ADR must contain beyond its "## Status"
@@ -274,6 +276,7 @@ NUMBER_WORDS = {
     "twenty-eight": 28,
     "twenty-nine": 29,
     "thirty": 30,
+    "thirty-one": 31,
 }
 
 
