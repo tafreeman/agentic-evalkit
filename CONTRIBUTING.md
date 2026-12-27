@@ -1,7 +1,7 @@
 # Contributing to agentic-evalkit
 
-This page covers local setup, the checks every change must pass, and how to
-open a pull request.
+This page covers local setup, the checks that every change must pass, and how
+to open a pull request, so you can catch a failing check before you push.
 
 ## Set up
 
@@ -15,7 +15,8 @@ uv run agentic-evalkit --help # run the CLI from your checkout
 
 ## Checks to run before a pull request
 
-Run these from the repository root:
+Every change has to pass these commands, which you run from the repository
+root:
 
 ```bash
 uv sync --all-groups
@@ -27,19 +28,20 @@ uv run mypy
 
 - Tests marked `live` call real external services, so they are kept in
   `tests/live/` and are excluded from the default and CI runs.
+  `tests/contract/test_live_test_boundary.py` enforces that boundary.
 - Tests marked `integration` exercise the boundaries between components
   (providers, targets, the pipeline) without making network calls. The default
   CLI integration tests inject canned providers, and they fail immediately if
   they build the real provider catalog.
-- `tests/contract/test_live_test_boundary.py` enforces the `live` boundary.
 - Coverage must stay at or above 90% (`tool.coverage.report.fail_under` in
   `pyproject.toml`), so new code needs unit, integration, or contract tests.
 
 ## Code style
 
-- Ruff enforces formatting and linting. Strict mypy enforces types.
+- Ruff enforces formatting and linting, and strict mypy enforces types.
 - Public models are immutable Pydantic v2 models (`frozen=True`,
-  `extra="forbid"`). See [ADR-0002](docs/adr/0002-immutable-versioned-contracts.md).
+  `extra="forbid"`), for the reasons recorded in
+  [ADR-0002](docs/adr/0002-immutable-versioned-contracts.md).
 
 ## Dependency boundary
 
@@ -56,9 +58,9 @@ tests enforce this dependency boundary:
 
 ## Documentation
 
-The documentation lives under `docs/` and is built with
-[MkDocs Material](https://squidfunk.github.io/mkdocs-material/) in strict mode.
-A build with warnings fails.
+The documentation lives under `docs/` and is built with [MkDocs
+Material](https://squidfunk.github.io/mkdocs-material/) in strict mode, so a
+build with warnings fails.
 
 ```bash
 uv run mkdocs build --strict
@@ -71,7 +73,7 @@ initial-release plan, the ADRs, and the guides are all published.
 
 ## Release gates
 
-A release also needs these to pass:
+On top of the pull request checks, a release needs these commands to pass:
 
 ```bash
 uv run pytest tests/contract/test_dependency_boundary.py tests/contract/test_adrs.py tests/contract/test_public_docs.py -v
@@ -81,7 +83,7 @@ uv run pytest tests/live -m live -v                      # needs network access
 ```
 
 The clean-wheel test installs only the built wheel into a temporary environment
-outside the repository. It then checks that the CLI and the package imports
+outside the repository, and then checks that the CLI and the package imports
 work when no host repository is present on `sys.path`.
 
 - You can also run the offline gates on demand, either through the manually
@@ -94,17 +96,15 @@ work when no host repository is present on `sys.path`.
 ## Commits and pull requests
 
 1. Branch from `main` with a `feature/`, `fix/`, `chore/`, or `docs/` prefix.
-2. Make focused, test-first commits.
-3. Run the checks above.
-4. Open a pull request that describes the change and the tests that cover it.
-5. Add a line that starts with `Weakened check:` and states the reason when the
+2. Make focused, test-first commits, and run the checks above.
+3. Open a pull request that describes the change and the tests that cover it.
+4. Add a line that starts with `Weakened check:` and states the reason when the
    change lowers a floor, skips a test, adds an exemption such as `# noqa`, or
    edits a workflow or other check configuration. CI identifies these pull
    requests and applies the `weakens-check` label.
 
-If you are an AI coding agent, read [AGENTS.md](AGENTS.md).
-The ADRs (architecture decision records) under `docs/adr/` govern design
-decisions.
+If you are an AI coding agent, read [AGENTS.md](AGENTS.md). The ADRs
+(architecture decision records) under `docs/adr/` govern design decisions.
 
 ## Reporting security issues
 

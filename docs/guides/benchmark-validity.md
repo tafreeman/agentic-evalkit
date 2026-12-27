@@ -1,8 +1,9 @@
 # Benchmark validity
 
-Last reviewed on 2026-09-07. These are dated suitability decisions,
-not certifications of a benchmark or model. Use the
-[experiment workflow](experiments.md) to save the decision with a run.
+This page helps you decide what a benchmark result can claim before you run it.
+The decisions were last reviewed on 2026-09-07, and they are dated suitability
+decisions, not certifications of a benchmark or model. Use the [experiment
+workflow](experiments.md) to save the decision with a run.
 
 ## What changed
 
@@ -17,13 +18,14 @@ not certifications of a benchmark or model. Use the
 
 ## Choose a claim before running
 
-The following policy is this project's synthesis of the evidence above:
+Every saved experiment carries one of three labels that limit what its result
+can claim. The labels are this project's synthesis of the evidence above:
 
-- `regression_only`: detect behavior changes under a fixed setup. This
+- `regression_only`: detect behavior changes under a fixed setup, which
   includes old public benchmarks and the small original demonstration fixtures.
-- `conditional`: a candidate for a stated capability claim, with a dated
-  review and concrete validation evidence. This is not a claim that the data
-  is clean or that every task is sound.
+- `conditional`: a candidate for a stated capability claim, with a dated review
+  and concrete validation evidence. It does not claim that the data is clean or
+  that every task is sound.
 - `blocked`: do not execute this saved experiment until its known blocking
   issue is resolved and the decision is updated.
 
@@ -36,26 +38,28 @@ scientific quality.
 
 ## Evidence needed for a useful A/B result
 
-Record the source revision, selected task IDs, task and grader fixes, exclusions
-and reference-solution checks. Record the model, target implementation, tool
-access, budgets and environment as well. Freeze both arms before you see results.
-Use fresh task state, and repeat attempts where behavior varies between runs.
-Inspect failed executions apart from answers that completed but are wrong.
+Record the source revision, selected task IDs, task and grader fixes,
+exclusions and reference-solution checks, along with the model, target
+implementation, tool access, budgets and environment. Freeze both arms before
+you see results, use fresh task state, and repeat attempts where behavior
+varies between runs. When you read the results, inspect failed executions apart
+from answers that completed but are wrong.
 
 Evaluate the final state as well as the transcript when the task changes files,
 records or remote systems. Anthropic's agent-evaluation guidance separates
 outcomes from trajectories, and it recommends several trials and graders built
 for each task. [January 2026 guidance](https://www.anthropic.com/engineering/demystifying-evals-for-ai-agents)
 
-The experiment comparator pairs matching task instances. It refuses two arms that do
-not hold the same sample and attempt identities. It leaves out any instance whose
-attempts did not all complete with a pass or fail grade in both arms, and reports how
-many it left out as `excluded_instances`. Repeated attempts are grouped by task,
-because they are not extra independent benchmark questions. The resulting comparison
-describes the selected tasks under the saved setup. It does not turn a small
-regression fixture into evidence about general model capability.
+The experiment comparator pairs matching task instances, and it refuses two
+arms that do not hold the same sample and attempt identities. It leaves out any
+instance whose attempts did not all complete with a pass or fail grade in both
+arms, and reports how many it left out as `excluded_instances`. Repeated
+attempts are grouped by task, because they are not extra independent benchmark
+questions. The resulting comparison describes the selected tasks under the
+saved setup, so it does not turn a small regression fixture into evidence about
+general model capability.
 
 Keep evaluation references outside the target's input. A published case, local
 copy, renamed identifier or synthetic mutation is not automatically a private
-holdout. Check exposure and task validity again when you update a dataset, grader,
-model or tool environment.
+holdout, so check exposure and task validity again when you update a dataset,
+grader, model or tool environment.

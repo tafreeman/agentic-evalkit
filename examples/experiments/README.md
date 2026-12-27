@@ -1,9 +1,9 @@
 # Durable experiment smoke fixtures
 
 These fixtures exercise the saved-experiment CLI without a model, provider, or
-network call.  They are regression fixtures for configuration, subprocess
-isolation, field mapping, checkpointing, and report comparison.  They are not
-capability benchmarks and their passing score says nothing about an agent.
+network call. They are regression fixtures for configuration, subprocess
+isolation, field mapping, checkpointing, and report comparison. They are not
+capability benchmarks, and their passing score says nothing about an agent.
 
 `smoke-ab.yaml` runs two equivalent single-process targets over the same two
 transparent arithmetic records.  `multiagent-compatible.yaml` uses a target
@@ -20,5 +20,5 @@ uv run --no-sync agentic-evalkit experiments compare C:/temp/evalkit-smoke-ab
 ```
 
 The experiment records both arms as task passes because the fixture target is
-programmed with the fixture answers.  Treat that result as an operational
+programmed with the fixture answers, so treat that result as an operational
 smoke result only.

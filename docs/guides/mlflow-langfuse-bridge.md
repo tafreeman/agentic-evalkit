@@ -1,9 +1,9 @@
 # Adding calibration gating to MLflow judge alignment
 
-MLflow can make your LLM judge agree with humans more often. It cannot stop
+MLflow can make your LLM judge agree with humans more often, but it cannot stop
 that judge from blocking a release it has not earned the right to block. This
-guide shows how to run both controls at once without leaving MLflow. A
-matching bridge exists for Langfuse. The MLflow examples come first.
+guide shows how to run both controls at once without leaving MLflow. A matching
+bridge exists for Langfuse, which is covered after the MLflow examples.
 
 ```bash
 pip install 'agentic-evalkit[mlflow]'      # or [langfuse], or both
@@ -18,10 +18,10 @@ pip install 'agentic-evalkit[mlflow]'      # or [langfuse], or both
 | What it changes | The judge's prompt | What the judge's verdict is permitted to decide |
 | Failure it prevents | A judge that is wrong too often | A judge whose accuracy nobody measured deciding a release |
 
-Alignment improves a signal. Gating constrains a decision. Neither replaces
-the other, and running both beats running either: align the judge so it is
-right more often, and gate it so it cannot act beyond what it has been shown
-to be.
+Alignment improves a signal, while gating constrains a decision. Neither
+replaces the other, and running both beats running either: align the judge so
+it is right more often, and gate it so it cannot act beyond what it has been
+shown to be.
 
 ## Gate a judge you already have
 
@@ -60,8 +60,8 @@ The behavior of `gated` depends on the available calibration evidence:
   known-untrustworthy judge costs nothing per row.
 
 The split that matters is **absent** evidence versus **bad** evidence. A judge
-that nobody has measured is unproven, not disproven.
-Silencing it would cost you all your existing signal the day you adopt the gate.
+that nobody has measured is unproven, not disproven, and silencing it would
+cost you all your existing signal the day you adopt the gate.
 
 To write a release gate against it:
 

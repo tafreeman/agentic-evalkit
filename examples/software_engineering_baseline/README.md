@@ -22,9 +22,9 @@ which is mounted only for grading. A future repository-task adapter should
 materialize only `repo/` for the execution target. Giving the target access to
 `oracle/` invalidates the sample.
 
-`cases.jsonl` is the target-facing catalog. It deliberately contains no hidden
-test source, gold patch, defect ledger, or reference implementation. Each
-`oracle/oracle.json` describes the verifier-only contract.
+`cases.jsonl` is the target-facing catalog, so it deliberately contains no
+hidden test source, gold patch, defect ledger, or reference implementation.
+Each `oracle/oracle.json` describes the verifier-only contract.
 
 These are seed fixtures, not a statistically sufficient benchmark. Before
 publishing comparative results, add multiple repositories and difficulty bands,

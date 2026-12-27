@@ -40,13 +40,13 @@ installation.
   lists, accepted as either a JSON-encoded string or a native array because
   upstream sources encode these fields differently.
 
-This is offline row projection. It never checks out the repository, applies a
-patch, or executes code.
+This is offline row projection, so it never checks out the repository, applies
+a patch, or executes code.
 
 ## Export official predictions
 
-Once your system under test has produced a patch for a sample, export it in
-the official SWE-bench prediction shape:
+Once your system under test has produced a patch for a sample, export it in the
+official SWE-bench prediction shape:
 
 ```python
 from agentic_evalkit.benchmarks.swebench import SweBenchVerifiedAdapter
@@ -60,8 +60,8 @@ prediction = adapter.export_prediction(sample, my_patch_diff)
 `export_prediction` returns only the three official keys (`instance_id`,
 `model_name_or_path`, `model_patch`), with no adapter or framework metadata, so
 the real SWE-bench harness or a leaderboard submission can consume it directly.
-Pass your own `model_name_or_path` for a real submission. It defaults to
-`"agentic-evalkit-target"` for local smoke testing.
+Pass your own `model_name_or_path` for a real submission, because it defaults
+to `"agentic-evalkit-target"` for local smoke testing.
 
 ## Missing grading capability returns `unavailable`, not a substitute score
 

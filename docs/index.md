@@ -53,7 +53,7 @@ agentic-evalkit init --preset gsm8k --output eval.yaml
 agentic-evalkit run eval.yaml --limit 5 --yes
 ```
 
-This resolves the curated GSM8K preset from Hugging Face, runs five samples through the packaged smoke target, grades them with a normalized exact-match grader, and writes a canonical JSON report. The smoke target always answers `"0"`, so all five samples fail. The run proves the pipeline works; it is not a score.
+This resolves the curated GSM8K preset from Hugging Face, runs five samples through the packaged smoke target, grades them with a normalized exact-match grader, and writes a canonical JSON report. The smoke target always answers `"0"`, so all five samples fail, and the run is proof that the pipeline works rather than a score.
 
 [Full walkthrough](guides/quickstart.md){ .link-forward }
 

@@ -3,7 +3,8 @@
 The `agentic-evalkit` command-line interface discovers and caches datasets,
 creates and validates evaluation manifests, runs evaluations, and turns
 canonical JSON reports into other formats or paired statistical comparisons. It
-needs Python 3.11 or newer.
+needs Python 3.11 or newer, and this page covers what each command does, its
+main options, and the exit codes a script can check.
 
 ```bash
 pip install agentic-evalkit
@@ -85,12 +86,12 @@ agentic-evalkit datasets preview hf:openai/gsm8k \
 ```
 
 `pull` records the revision that the provider resolved, together with the exact
-configuration, split, offset, and limit. The result is a snapshot, not
-a subscription to later updates. An offline lookup succeeds only when that
-exact resolution and page are cached; otherwise it exits with a classified
-cache-miss error. Set `AGENTIC_EVALKIT_CACHE_DIR` to
-choose the cache directory, and see [Providers](providers.md) for the cache
-layout, authentication, and concurrent writers.
+configuration, split, offset, and limit, so the result is a snapshot, not a
+subscription to later updates. An offline lookup succeeds only when that exact
+resolution and page are cached; otherwise it exits with a classified cache-miss
+error. Set `AGENTIC_EVALKIT_CACHE_DIR` to choose the cache directory, and see
+[Providers](providers.md) for the cache layout, authentication, and concurrent
+writers.
 
 ## Create and validate a manifest
 
@@ -104,7 +105,7 @@ names) and refuses to overwrite an existing file unless you pass `--force`. The
 manifest it writes uses the package's smoke target, so you can exercise the
 pipeline before swapping in a callable, subprocess, or HTTP target.
 
-`validate` checks manifest parsing and typed constraints only. It does not
+`validate` checks manifest parsing and typed constraints only, so it does not
 resolve a dataset, contact a target, or start an evaluation.
 
 ## Calibrate a judge
@@ -128,8 +129,8 @@ the following fields, and `reference` is optional:
 
 `label` is the human's verdict on `candidate_output`: `good` (it really is a
 correct answer, so a judge that passes it is right) or `bad`. It is never a
-boolean. Rows are read from the working directory only. A row with a missing
-field or any other label is rejected, not counted.
+boolean, and a row with a missing field or any other label is rejected, not
+counted. Rows are read from the working directory only.
 
 The command prints the counts, the measured rates, and one of three verdicts.
 It exits `0` if the judge earned the authority to gate a release and `3` if it
@@ -209,8 +210,8 @@ and it recognizes only these built-in component names:
   `grounded-citation@1`, `swebench-harness@1`
 
 A manifest can also load its own adapter and grader from a local `components:`
-factory. [Experiments](experiments.md#native-manifest-arms) shows both blocks.
-Any other component requires the Python API.
+factory, and [Experiments](experiments.md#native-manifest-arms) shows both
+blocks. Any other component requires the Python API.
 
 A successful run writes a redacted canonical JSON report, named after its run
 identifier, and prints the path. The environment, code, and target fingerprints
@@ -230,8 +231,8 @@ The command prints one extra line instead:
 warning: 2 sample(s) lost their output -- it could not be written to the artifact store and is not in the report; see artifacts.output_spill_error
 ```
 
-The line is deliberately unwrapped so a script can match it. Each
-affected sample has `execution.output` set to `null` and a record in
+The line is deliberately unwrapped so that a script can match it. Each affected
+sample has `execution.output` set to `null` and a record in
 `execution.artifacts.output_spill_error` containing the failure type, the
 `output_spill_failed` code, and a redacted message. Those samples cannot be
 re-graded from the report, so re-run them if you need their answers.

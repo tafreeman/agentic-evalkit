@@ -17,16 +17,16 @@ Include as much detail as you can:
 
 ## Scope
 
-This policy covers the `agentic-evalkit` package itself. It does not cover:
+This policy covers the `agentic-evalkit` package itself, and it does not cover:
 
 - systems evaluated *through* `agentic-evalkit` (targets under test, such as
   ARP or ExecutionKit deployments);
-- legacy evaluation code that remains in a host repository. This package never
-  imports it (see [ADR-0001](docs/adr/0001-standalone-boundary.md)).
+- legacy evaluation code that remains in a host repository, which this package
+  never imports (see [ADR-0001](docs/adr/0001-standalone-boundary.md)).
 
 Report those to the maintainers of the system concerned.
 
 ## Supported Versions
 
-Security fixes are made against the latest released minor version. Older
+Security fixes are made against the latest released minor version, and older
 versions are not patched.
