@@ -45,8 +45,8 @@ target:
 ```
 
 The target's fingerprint is `callable:{name}:{hash}`, derived from the
-callable's module and qualified name. It stays stable as long as the callable
-does not move.
+callable's module and qualified name, so it stays stable as long as the
+callable does not move.
 
 ## `SubprocessTarget`
 

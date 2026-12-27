@@ -31,8 +31,8 @@ but they are different controls:
 - Gating takes a judge with no proof of agreement and revokes its authority:
   its grade is advisory and cannot hard-gate a release.
 
-Alignment improves a signal; gating constrains a decision. Using both is better
-than using either. That is why the response to MLflow is a bridge
+Alignment improves a signal, while gating constrains a decision, and using both
+is better than using either. That is why the response to MLflow is a bridge
 ([ADR-0022](adr/0022-host-platform-integration-boundary.md),
 `agentic_evalkit.integrations.mlflow`) and not a competing harness.
 
@@ -60,7 +60,7 @@ intervals for repeated attempts instead of pooling them as independent trials
 ## When to use one of them instead
 
 - For prompt-level CI assertions, model shootouts, and red-teaming, use
-  promptfoo. That lane is not this package's lane.
+  promptfoo, because this package does not cover that lane.
 - For frontier-style agent evaluations with heavy sandboxing, or an ecosystem
   standard backed by a safety institute, use Inspect. It is the closest
   overlap.
@@ -83,8 +83,8 @@ benchmark-grade claims, because the two lanes complement each other.
    only through the neutral `ExecutionTarget` protocol, with typed frozen
    contracts on every wire. None of the surveyed tools offered that
    contract-first shape without adopting their runtime or platform.
-3. It coexists with the others. This package deliberately does not compete
-   in the prompt-assertion and red-teaming lane.
+3. It coexists with the others, because this package deliberately does not
+   compete in the prompt-assertion and red-teaming lane.
 
 ## When this decision should be revisited
 

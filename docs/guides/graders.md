@@ -20,8 +20,8 @@ judge score from averaging away an objective requirement.
 
 ### `ExactMatchGrader`
 
-Compares a normalized candidate value against a normalized reference. It
-applies Unicode normalization, optional case folding, whitespace
+`ExactMatchGrader` compares a normalized candidate value against a normalized
+reference. It applies Unicode normalization, optional case folding, whitespace
 normalization, and numeric canonicalization (so `"5"`, `"5.0"`, and
 `"5,000"`-style separators can compare equal where appropriate). An injected
 extractor function pulls the comparable value out of the target's raw output.
@@ -41,10 +41,10 @@ the dataset's `####` marker in the reference answer.
 
 ### `SchemaGrader`
 
-Validates `NormalizedExecutionResult.output` against a supplied Pydantic
-`TypeAdapter`. Use it when "did the system return a well-formed response" is
-itself an objective, repeatable check. The
-[HTTP agent example](http-agent-example.md) uses it.
+`SchemaGrader` validates `NormalizedExecutionResult.output` against a supplied
+Pydantic `TypeAdapter`. Use it when "did the system return a well-formed
+response" is itself an objective, repeatable check, as the [HTTP agent
+example](http-agent-example.md) does.
 
 ## Composite graders and hard gates
 
@@ -67,18 +67,18 @@ grader = CompositeGrader(
 ```
 
 If `schema_check` fails, the composite is `FAIL` with `hard_gate=True` even if
-`style_judge` scored perfectly. A hard gate is noncompensable. If a component
-raises, its result is recorded as `ERROR`, not a silent zero, and the
+`style_judge` scored perfectly, because a hard gate is noncompensable. If a
+component raises, its result is recorded as `ERROR`, not a silent zero, and the
 composite's evidence shows every child's status, score, weight, and gate flag.
 
 ## Rubrics
 
-`Rubric` and `RubricCriterion` express criteria from atomic to holistic. Every
-criterion has a stable ID, a binary or bounded scale, an evidence requirement,
-a weight, and a hard-gate flag. Construction rejects duplicate criterion IDs,
-negative weights, broad criteria with no evidence requirement, and rubrics
-whose weights sum to zero. Broad, whole-response scores stay advisory: they
-cannot substitute for an authoritative or executable check.
+`Rubric` and `RubricCriterion` express criteria from atomic to holistic, and
+every criterion has a stable ID, a binary or bounded scale, an evidence
+requirement, a weight, and a hard-gate flag. Construction rejects duplicate
+criterion IDs, negative weights, broad criteria with no evidence requirement,
+and rubrics whose weights sum to zero. Broad, whole-response scores stay
+advisory: they cannot substitute for an authoritative or executable check.
 
 ## Calibrated judges
 
@@ -137,8 +137,8 @@ judge abstained on or errored on is counted separately, not folded into a
 class, so a judge cannot improve its measured accuracy by declining questions
 it would get wrong. Those counts feed the coverage floor above.
 
-One function, `judge_authority`, decides whether a result may gate. It reads
-every floor off the artifact:
+One function, `judge_authority`, decides whether a result may gate, and it
+reads every floor off the artifact:
 
 ```python
 from agentic_evalkit.graders.calibration import judge_authority

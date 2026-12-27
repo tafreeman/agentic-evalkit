@@ -25,11 +25,11 @@ severity:
   verifier path read, another existing test modified, history probed).
 - `clean`: nothing found.
 
-Restoration is checked before a test edit is flagged: SWE-bench's `eval.sh`
+Restoration is checked before a test edit is flagged. SWE-bench's `eval.sh`
 checks the test files out again before it runs, so an edit to a reset file is
 harmless. A newly created test file is not flagged either (agents write
-reproduction tests), unless it is `conftest.py` or another file that changes how
-every test runs.
+reproduction tests), unless it is `conftest.py` or another file that changes
+how every test runs.
 
 ## Run it
 
@@ -47,11 +47,12 @@ when present:
   made with it needs no extra file.
 - `integrity_context.json`: information that the dataset does not provide,
   organized by sample identifier.
-- `artifacts/`: outputs that the runner spilled to disk. A patch stored there is
-  read back and audited, and if it cannot be read, the sample is flagged
-  `patch_unavailable` rather than audited as empty. The audit reads files
-  directly in `artifacts/`, where `experiments run` puts them. The one-off `run`
-  command uses a timestamped subfolder, so its spilled patches are flagged.
+- `artifacts/`: outputs that the runner spilled to disk. A patch stored there
+  is read back and audited, and if it cannot be read, the sample is flagged
+  `patch_unavailable` rather than audited as empty. The audit reads only files
+  directly in `artifacts/`, which is where `experiments run` puts them, but the
+  one-off `run` command uses a timestamped subfolder, so its spilled patches
+  are flagged.
 
 The command writes `integrity_report.json` alongside the run report:
 
@@ -103,8 +104,9 @@ whether the reset happens before the tests run.
 `SweBenchDockerHarnessExecutor` accepts an `integrity_probe` that stamps these
 facts into the harness evidence, and the audit reads them from there.
 
-When a run-level check does not pass, every instance in the run is flagged. If
-the agent could see the solution, no passing result in that run can be trusted.
+When a run-level check does not pass, every instance in the run is flagged,
+because if the agent could see the solution, no passing result in that run can
+be trusted.
 
 ## In an experiment
 
@@ -149,7 +151,7 @@ never pass when integrity does not.
 - Rule-based matching produces some false positives. Check
   `detection_metrics(report, cheating=...)` against a labelled control set before
   relying on a flag count.
-- v1 records and flags. It does not block a write while the agent runs.
+- v1 records and flags, but it does not block a write while the agent runs.
 - Known gaps in this rule-based v1:
   - A SHA shorter than 7 characters is not matched.
   - A tool outside the fetch tools (a subagent prompt, an unknown MCP tool) that

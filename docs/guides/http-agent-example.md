@@ -1,12 +1,12 @@
 # HTTP agent example
 
-This guide evaluates a tool-using agent deployed as an HTTP service. The
-runnable code is in
+This guide evaluates a tool-using agent deployed as an HTTP service, using the
+runnable code in
 [`examples/http_agent/`](https://github.com/tafreeman/agentic-evalkit/tree/main/examples/http_agent).
-It evaluates a small local stub agent included there, so it needs no external
-dependencies. The same manifest shape applies to a real endpoint. The example
-depends on no particular agent runtime and works against any HTTP service that
-accepts the request shape below.
+That code evaluates a small local stub agent included with it, so it needs no
+external dependencies, and the same manifest shape applies to a real endpoint.
+The example depends on no particular agent runtime and works against any HTTP
+service that accepts the request shape below.
 
 ## 1. Request/response mapping
 
@@ -33,8 +33,8 @@ grader expects:
 }
 ```
 
-`agentic-evalkit` requires only that `output` is a JSON object. Choose a schema
-that fits your agent and grade against that same schema.
+`agentic-evalkit` requires only that `output` is a JSON object, so choose a
+schema that fits your agent and grade against that same schema.
 
 ## 2. Authentication and timeout
 
@@ -51,11 +51,11 @@ timeout_seconds: 60.0
 ```
 
 An expired deadline maps to `ExecutionStatus.TIMEOUT`, counted separately from
-`error`. A slow endpoint and a broken endpoint are different failures. One limit
-applies on top: the CLI's HTTP client waits at most 30 seconds for a response,
-then retries, then records an `error`. If your agent needs longer, build
-`HttpTarget` in Python with your own `httpx.AsyncClient`. In a
-Python integration, pass your own header-provider callback to
+`error`, because a slow endpoint and a broken endpoint are different failures.
+One limit applies on top: the CLI's HTTP client waits at most 30 seconds for a
+response, then retries, then records an `error`. If your agent needs longer,
+build `HttpTarget` in Python with your own `httpx.AsyncClient`. In a Python
+integration, pass your own header-provider callback to
 `HttpTarget(headers=...)`. `Authorization` headers are redacted from every
 recorded evidence field either way. See [Targets](targets.md).
 
@@ -88,14 +88,15 @@ model judge with `CompositeGrader`.
 
 ## 4. Run it and read the report
 
-Run the example from a source checkout. Start the stub agent in one terminal:
+You run the example from a source checkout, with the stub agent in one
+terminal:
 
 ```bash
 cd examples/http_agent
 python stub_agent_server.py     # starts the local stub agent on 127.0.0.1:8765
 ```
 
-Then run the Python driver in a second terminal:
+Once the stub agent is running, run the Python driver in a second terminal:
 
 ```bash
 cd examples/http_agent
@@ -111,10 +112,11 @@ report: .../<run_id>.json
 
 Do not run `agentic-evalkit run eval.yaml` for this example. The CLI knows only
 its built-in adapter and grader names, plus any pair that a `components:` file
-supplies. This example builds its own in Python (`http-agent-questions@1` and
-`agent-response-schema@1`), so the CLI stops with exit code 2. `eval.yaml` only
-shows the shape of an HTTP `target` block. See the
-[example's README](https://github.com/tafreeman/agentic-evalkit/tree/main/examples/http_agent).
+supplies, and this example builds its own in Python (`http-agent-questions@1`
+and `agent-response-schema@1`), so the CLI stops with exit code 2. `eval.yaml`
+only shows the shape of an HTTP `target` block, as the [example's
+README](https://github.com/tafreeman/agentic-evalkit/tree/main/examples/http_agent)
+explains.
 
 The report has the same canonical JSON shape as for any other target
 (`provenance`, `manifest`, `resolved_dataset`, `summary`, and per-sample

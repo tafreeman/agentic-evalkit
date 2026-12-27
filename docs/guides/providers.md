@@ -76,7 +76,7 @@ metadata = ContaminationMetadata(
   corpus; see the field's docstring.
 - Embed each `canary_ids` token in your task content, then check model outputs
   with `agentic_evalkit.graders.find_canary_leaks` and `canary_leak_evidence`.
-  A canary echoed back is a memorization or leakage tripwire. Matching is
+  A canary echoed back is a memorization or leakage tripwire, and matching is
   normalization-insensitive, so case-mangled echoes are still caught.
 
 ## Hugging Face
@@ -121,9 +121,9 @@ resolve.
 ### Cache and `--offline` mode
 
 Every provider call goes through a content-addressed cache keyed by provider,
-canonical dataset ID, immutable revision, config, split, and page
-offset/limit. There are two record types, full-dataset entries and page
-entries. Every entry has a manifest and checksum, and corruption raises a typed
+canonical dataset ID, immutable revision, config, split, and page offset/limit.
+The cache holds two record types, full-dataset entries and page entries. Every
+entry has a manifest and checksum, and corruption raises a typed
 `DatasetIntegrityError`, distinct from a plain cache miss.
 
 ```bash
@@ -159,7 +159,7 @@ correct, because every read verifies checksum, byte count, and key identity, so
 a racing write fails closed with a typed `DatasetIntegrityError` and never
 yields silently corrupt data. But:
 
-- The per-key write lock serializes writers within one process only. Across
+- The per-key write lock serializes writers within one process only, so across
   processes there is no lock, and correctness rests on checksum-on-read.
 - `Path.replace()` atomicity is not guaranteed on every Windows filesystem.
 - Write contention causes transient re-downloads and integrity retries.

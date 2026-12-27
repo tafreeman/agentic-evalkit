@@ -1,13 +1,13 @@
 # HTTP agent example
 
-A runnable example of evaluating an HTTP-based agent endpoint with
-`agentic-evalkit`: request/response mapping, an authentication hook, a timeout,
-an objective schema grader, and a canonical report. The
-[HTTP agent guide](../../docs/guides/http-agent-example.md) explains each piece.
+This is a runnable example of evaluating an HTTP-based agent endpoint with
+`agentic-evalkit`. It covers request/response mapping, an authentication hook,
+a timeout, an objective schema grader, and a canonical report, and the [HTTP
+agent guide](../../docs/guides/http-agent-example.md) explains each piece.
 
 The example imports only `agentic-evalkit` public contracts (plus `httpx` and
 `pydantic`, which `agentic-evalkit` already depends on). It is not part of the
-automated test suite; run it manually.
+automated test suite, so run it manually.
 
 ## Files
 
@@ -20,13 +20,13 @@ automated test suite; run it manually.
 
 ## Running the example
 
-From this directory, in one terminal:
+Start the stub agent from this directory in one terminal:
 
 ```bash
 python stub_agent_server.py
 ```
 
-In a second terminal:
+Once it is running, start the driver in a second terminal:
 
 ```bash
 python run_example.py
@@ -46,15 +46,15 @@ as any other `agentic-evalkit` run, whatever the target kind.
 
 ## Running via the CLI
 
-`agentic-evalkit run eval.yaml` does not work for this example. The CLI `run`
-command knows only its built-in adapter and grader names (listed in the
-[CLI reference](../../docs/guides/cli-reference.md#run-an-evaluation)), plus any
-pair that a manifest's `components:` file supplies.
-This example's `http-agent-questions@1` adapter and `agent-response-schema@1`
-grader are built in Python, so `run_example.py` is how it executes. `eval.yaml`
-remains a reference for the `target` block when you use a built-in adapter and
-grader against your own HTTP target. The `target` block shape is described in
-the [targets guide](../../docs/guides/targets.md).
+`agentic-evalkit run eval.yaml` does not work for this example, because the CLI
+`run` command knows only its built-in adapter and grader names (listed in the
+[CLI reference](../../docs/guides/cli-reference.md#run-an-evaluation)), plus
+any pair that a manifest's `components:` file supplies. This example's
+`http-agent-questions@1` adapter and `agent-response-schema@1` grader are built
+in Python, so `run_example.py` is how it executes. `eval.yaml` remains a
+reference for the `target` block when you use a built-in adapter and grader
+against your own HTTP target, and the [targets
+guide](../../docs/guides/targets.md) describes the shape of that block.
 
 ## Adapting this to a real agent
 
