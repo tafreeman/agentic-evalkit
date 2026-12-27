@@ -670,13 +670,17 @@ def run(
             graders=graders,
             artifact_store=artifact_store,
         )
+
+        async def _run_checkpointed(directory: Path) -> EvalRunResult:
+            async with RunCheckpoint(
+                directory, resume=resume, retry_interrupted=retry_interrupted
+            ) as checkpoint:
+                return await runner.run(manifest, event_sink=_sink, checkpoint=checkpoint)
+
         with progress:
             if checkpoint_dir is None:
                 return asyncio.run(runner.run(manifest, event_sink=_sink))
-            with RunCheckpoint(
-                checkpoint_dir, resume=resume, retry_interrupted=retry_interrupted
-            ) as checkpoint:
-                return asyncio.run(runner.run(manifest, event_sink=_sink, checkpoint=checkpoint))
+            return asyncio.run(_run_checkpointed(checkpoint_dir))
 
     result = run_cli_command(_action, debug=debug)
     result = _with_contamination(result, manifest)

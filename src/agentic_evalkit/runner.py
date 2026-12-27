@@ -284,13 +284,18 @@ class EvalRunner:
                     message="dataset adapter produced duplicate sample ids"
                 )
             if checkpoint is not None:
-                checkpoint.begin(manifest, resolved_dataset, samples)
+                await checkpoint.begin(manifest, resolved_dataset, samples)
             sample_results = await self._execute_all(run_id, manifest, samples, sink, checkpoint)
+            if checkpoint is not None:
+                await checkpoint.flush()
 
             summary = _summarize(sample_results)
             finished_at = self._clock()
             sink(RunCompleted(run_id=run_id, total_samples=summary.total, finished_at=finished_at))
         except BaseException as error:
+            if checkpoint is not None:
+                with contextlib.suppress(Exception):
+                    await checkpoint.flush()
             self._emit_run_failed(sink, run_id=run_id, error=error)
             raise
 
@@ -420,7 +425,7 @@ class EvalRunner:
             (sample, attempt) for sample in samples for attempt in range(1, manifest.attempts + 1)
         ]
         results: list[SampleResult | None] = [None] * len(attempt_plan)
-        completed = checkpoint.completed() if checkpoint is not None else {}
+        completed = await checkpoint.completed() if checkpoint is not None else {}
 
         async def _run_one(index: int, sample: EvalSample, attempt: int) -> None:
             async with semaphore:
@@ -428,7 +433,7 @@ class EvalRunner:
                     results[index] = completed[sample.sample_id, attempt]
                     return
                 if checkpoint is not None:
-                    checkpoint.start(sample.sample_id, attempt)
+                    await checkpoint.start(sample.sample_id, attempt)
                 result = await self._execute_and_grade(
                     run_id=run_id,
                     sample=sample,
@@ -441,7 +446,7 @@ class EvalRunner:
                 )
                 results[index] = result
                 if checkpoint is not None:
-                    checkpoint.save(result)
+                    await checkpoint.save(result)
 
         async with asyncio.TaskGroup() as group:
             for index, (sample, attempt) in enumerate(attempt_plan):

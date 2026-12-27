@@ -177,7 +177,7 @@ async def _run_native(
                 safe_text(f"{arm.name}: completed {event.sample_id} attempt {event.attempt}")
             )
 
-    with RunCheckpoint(
+    async with RunCheckpoint(
         directory,
         resume=(directory / "checkpoint.sqlite3").exists(),
         retry_interrupted=retry_interrupted,

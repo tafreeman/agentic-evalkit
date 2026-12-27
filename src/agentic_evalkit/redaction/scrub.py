@@ -445,6 +445,37 @@ def _redact_sample(
     return sample.model_copy(update=updates)
 
 
+class CompiledRedactor:
+    """Pre-compiled redaction rules for repeated per-sample scrubbing.
+
+    Compiles ``policy.secret_patterns`` once so incremental writers such as
+    :class:`~agentic_evalkit.checkpoints.RunCheckpoint` can scrub the run
+    header (manifest and resolved dataset) once at startup and scrub each
+    :class:`~agentic_evalkit.models.SampleResult` individually on save
+    without constructing a full :class:`~agentic_evalkit.models.EvalRunResult`
+    envelope or recompiling regular expressions per attempt.
+    """
+
+    def __init__(self, policy: RedactionPolicy) -> None:
+        self._evidence_keys = frozenset(policy.evidence_keys)
+        self._patterns = tuple(re.compile(pattern) for pattern in policy.secret_patterns)
+
+    def redact_manifest(self, manifest: EvalRunManifest) -> EvalRunManifest:
+        return _redact_manifest(manifest, patterns=self._patterns)
+
+    def redact_resolved_dataset(self, dataset: ResolvedDataset) -> ResolvedDataset:
+        return _redact_resolved_dataset(dataset, patterns=self._patterns)
+
+    def redact_sample(self, sample: SampleResult) -> SampleResult:
+        if not self._evidence_keys and not self._patterns:
+            return sample.model_copy(deep=True)
+        return _redact_sample(
+            sample,
+            evidence_keys=self._evidence_keys,
+            patterns=self._patterns,
+        )
+
+
 def redact_text(value: str, policy: RedactionPolicy) -> str:
     """Apply ``policy``'s secret patterns to one free-standing string.
 
