@@ -346,3 +346,27 @@ def test_the_command_appears_in_the_root_help() -> None:
 
     assert result.exit_code == ExitCode.SUCCESS
     assert "calibrate" in result.stdout
+
+
+@pytest.mark.parametrize("concurrency", ["1", "4"])
+def test_valid_concurrency_option_produces_the_same_artifact(
+    tmp_path: Path, concurrency: str
+) -> None:
+    _write_jsonl(tmp_path / "labeled.jsonl", _rows(positives=6, negatives=6))
+
+    result = _invoke("labeled.jsonl", "--output", "cal.json", "--concurrency", concurrency)
+
+    assert result.exit_code == ExitCode.MISSING_CAPABILITY
+    artifact = CalibrationArtifact.model_validate_json(
+        (tmp_path / "cal.json").read_text(encoding="utf-8")
+    )
+    assert (artifact.true_positive, artifact.true_negative) == (6, 6)
+
+
+def test_zero_concurrency_option_is_rejected_as_invalid_input(tmp_path: Path) -> None:
+    _write_jsonl(tmp_path / "labeled.jsonl", _rows(positives=2, negatives=2))
+
+    result = _invoke("labeled.jsonl", "--output", "cal.json", "--concurrency", "0")
+
+    assert result.exit_code == ExitCode.INVALID_INPUT
+    assert not (tmp_path / "cal.json").exists()

@@ -61,7 +61,11 @@ from agentic_evalkit.graders.calibration import (
     AuthorityLevel,
     judge_authority,
 )
-from agentic_evalkit.graders.measure import DEFAULT_PASS_SCORE_THRESHOLD, measure_calibration
+from agentic_evalkit.graders.measure import (
+    DEFAULT_CALIBRATION_CONCURRENCY,
+    DEFAULT_PASS_SCORE_THRESHOLD,
+    measure_calibration,
+)
 from agentic_evalkit.models import DatasetRef, LabeledJudgeSample
 
 if TYPE_CHECKING:
@@ -261,6 +265,14 @@ def calibrate(
             help="Score at or above which a judge verdict counts as 'good'.",
         ),
     ] = DEFAULT_PASS_SCORE_THRESHOLD,
+    concurrency: Annotated[
+        int,
+        typer.Option(
+            "--concurrency",
+            min=1,
+            help="Maximum number of in-flight judge requests.",
+        ),
+    ] = DEFAULT_CALIBRATION_CONCURRENCY,
     format_: Annotated[str, typer.Option("--format", help="Output format: table or json.")] = (
         "table"
     ),
@@ -293,6 +305,7 @@ def calibrate(
                 calibration_id=calibration_id or f"{labeled_set.stem}-{revision[7:19]}",
                 threshold=threshold,
                 pass_score_threshold=pass_score_threshold,
+                concurrency=concurrency,
             )
         )
 
