@@ -104,7 +104,7 @@ _MS_PER_SECOND: Final[float] = 1000.0
 # server that closed stdout because it exited reports its code almost
 # immediately, and one that closed stdout while staying alive never will.
 _EXIT_CODE_WAIT_SECONDS: Final[float] = 1.0
-# How long to wait for ``server/discover``. The server is running and has just
+# The longest wait for ``server/discover``. The server is running and has just
 # answered ``initialize``, so silence means that it ignores unknown methods.
 _DISCOVER_TIMEOUT_SECONDS: Final[float] = 5.0
 
@@ -356,12 +356,15 @@ async def _open_exchange(
     process: "asyncio.subprocess.Process",
     *,
     max_bytes: int,
+    deadline: float | None,
     environment_metadata: dict[str, "JsonValue"],
 ) -> bool:
     """Agree on a revision with the server; return whether it is stateless.
 
     Raises the ``initialize`` error when ``server/discover`` does not lead
-    anywhere, because that error is the one that explains the failure.
+    anywhere, because that error is the one that explains the failure. The
+    wait takes at most half of the time left before ``deadline`` (event loop
+    time), so the sample's own timeout cannot replace that error.
     """
     await _write_frames(stdin, _encode_frame(_initialize_frame()))
     response = await _await_response(
@@ -369,8 +372,11 @@ async def _open_exchange(
     )
     if response.get("error") is not None:
         discovered: JsonValue = None
+        wait = _DISCOVER_TIMEOUT_SECONDS
+        if deadline is not None:
+            wait = min(wait, (deadline - asyncio.get_running_loop().time()) / 2)
         with contextlib.suppress(_ProtocolError, TimeoutError):
-            async with asyncio.timeout(_DISCOVER_TIMEOUT_SECONDS):
+            async with asyncio.timeout(wait):
                 await _write_frames(stdin, _encode_frame(_discover_frame()))
                 answer = await _await_response(
                     stdout, stdin, process, expected_id=_DISCOVER_REQUEST_ID, max_bytes=max_bytes
@@ -435,13 +441,14 @@ class McpTarget:
         tool_call_record: list[dict[str, JsonValue]] = []
         environment_metadata: dict[str, JsonValue] = {}
         try:
-            async with asyncio.timeout(timeout_seconds):
+            async with asyncio.timeout(timeout_seconds) as limit:
                 return await self._run_exchange(
                     sample,
                     attempt=attempt,
                     started_at=started_at,
                     tool=tool,
                     arguments=arguments,
+                    deadline=limit.when(),
                     tool_call_record=tool_call_record,
                     environment_metadata=environment_metadata,
                 )
@@ -505,6 +512,7 @@ class McpTarget:
         started_at: datetime,
         tool: str,
         arguments: dict[str, "JsonValue"],
+        deadline: float | None,
         tool_call_record: list[dict[str, "JsonValue"]],
         environment_metadata: dict[str, "JsonValue"],
     ) -> NormalizedExecutionResult:
@@ -545,6 +553,7 @@ class McpTarget:
                     stdin,
                     process,
                     max_bytes=self._max_output_bytes,
+                    deadline=deadline,
                     environment_metadata=environment_metadata,
                 )
                 # The initialized notice and the call go out together, but

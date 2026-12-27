@@ -27,8 +27,9 @@ acceptance of whatever revision the server answers with.
 - If the server answers with an error, the target sends `server/discover`.
 - If the answer lists 2026-07-28, the target sends its one `tools/call`
   with the revision, the client's name and its empty capabilities in `_meta`.
-- Any other answer, or none within five seconds, reports the original
-  `initialize` error.
+- Any other answer, or none in time, reports the original `initialize` error.
+  The wait is five seconds, or half of the sample's remaining time if that is
+  shorter.
 - The run records 2026-07-28 as `protocol_version`, and the server's name from
   the `server/discover` answer.
 

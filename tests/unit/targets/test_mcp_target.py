@@ -461,12 +461,12 @@ async def test_a_server_without_a_handshake_is_called() -> None:
     [("stateless_newer", "no handshake here"), ("init_error_then_silent", "init refused")],
 )
 async def test_the_handshake_error_is_reported_when_nothing_else_works(
-    mode: str, message: str, monkeypatch: pytest.MonkeyPatch
+    mode: str, message: str
 ) -> None:
     """The first error says what went wrong. A server that ignores the second
-    question must not use up the whole timeout."""
-    monkeypatch.setattr("agentic_evalkit.targets.mcp._DISCOVER_TIMEOUT_SECONDS", 0.2)
-    result = await _target(mode).execute(_sample(), attempt=1, timeout_seconds=_TIMEOUT_SECONDS)
+    question must not turn that error into a timeout, even when the sample has
+    less time than the target would normally wait."""
+    result = await _target(mode).execute(_sample(), attempt=1, timeout_seconds=3.0)
     assert result.status is ExecutionStatus.ERROR
     assert result.error is not None
     assert result.error["type"] == "JsonRpcError"
