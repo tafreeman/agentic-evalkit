@@ -77,6 +77,7 @@ nav:
       - "0028: Conformal score-threshold calibration": adr/0028-conformal-score-threshold-calibration.md
       - "0029: Redaction package boundary": adr/0029-redaction-package-boundary.md
       - "0030: Layer boundaries": adr/0030-layer-boundaries.md
+      - "0031: MCP servers with no handshake": adr/0031-mcp-stateless-fallback.md
   - Guides:
       - Quickstart: guides/quickstart.md
       - CLI reference: guides/cli-reference.md

@@ -440,6 +440,40 @@ async def test_alien_protocol_version_is_tolerated() -> None:
     assert result.environment_metadata["protocol_version"] == "9999-01-01"
 
 
+@pytest.mark.asyncio
+async def test_a_server_without_a_handshake_is_called() -> None:
+    """A server that supports only 2026-07-28 rejects ``initialize``, so the
+    target asks which revisions it supports and then calls the tool."""
+    result = await _target("stateless").execute(
+        _sample(), attempt=1, timeout_seconds=_TIMEOUT_SECONDS
+    )
+    assert result.status is ExecutionStatus.COMPLETED, result.error
+    assert result.output is not None
+    assert "ping" in result.output["text"]
+    assert result.environment_metadata["protocol_version"] == "2026-07-28"
+    assert result.environment_metadata["server_info"]["name"] == "stateless-fixture"
+    assert len(result.tool_calls) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("mode", "message"),
+    [("stateless_newer", "no handshake here"), ("init_error_then_silent", "init refused")],
+)
+async def test_the_handshake_error_is_reported_when_nothing_else_works(
+    mode: str, message: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The first error says what went wrong. A server that ignores the second
+    question must not use up the whole timeout."""
+    monkeypatch.setattr("agentic_evalkit.targets.mcp._DISCOVER_TIMEOUT_SECONDS", 0.2)
+    result = await _target(mode).execute(_sample(), attempt=1, timeout_seconds=_TIMEOUT_SECONDS)
+    assert result.status is ExecutionStatus.ERROR
+    assert result.error is not None
+    assert result.error["type"] == "JsonRpcError"
+    assert result.error["message"] == message
+    assert result.tool_calls == ()
+
+
 def test_proposed_revision_is_the_newest_handshake_based_one() -> None:
     """The proposal is 2025-11-25: newest revision built on ``initialize``.
 
