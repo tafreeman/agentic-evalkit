@@ -284,7 +284,7 @@ class EvalRunner:
                     message="dataset adapter produced duplicate sample ids"
                 )
             if checkpoint is not None:
-                checkpoint.begin(manifest, resolved_dataset, samples)
+                await checkpoint.begin_async(manifest, resolved_dataset, samples)
             sample_results = await self._execute_all(run_id, manifest, samples, sink, checkpoint)
 
             summary = _summarize(sample_results)
@@ -293,6 +293,9 @@ class EvalRunner:
         except BaseException as error:
             self._emit_run_failed(sink, run_id=run_id, error=error)
             raise
+        finally:
+            if checkpoint is not None and checkpoint.is_open:
+                await checkpoint.flush_async()
 
         return EvalRunResult(
             run_id=run_id,
@@ -420,7 +423,7 @@ class EvalRunner:
             (sample, attempt) for sample in samples for attempt in range(1, manifest.attempts + 1)
         ]
         results: list[SampleResult | None] = [None] * len(attempt_plan)
-        completed = checkpoint.completed() if checkpoint is not None else {}
+        completed = await checkpoint.completed_async() if checkpoint is not None else {}
 
         async def _run_one(index: int, sample: EvalSample, attempt: int) -> None:
             async with semaphore:
@@ -428,7 +431,7 @@ class EvalRunner:
                     results[index] = completed[sample.sample_id, attempt]
                     return
                 if checkpoint is not None:
-                    checkpoint.start(sample.sample_id, attempt)
+                    await checkpoint.start_async(sample.sample_id, attempt)
                 result = await self._execute_and_grade(
                     run_id=run_id,
                     sample=sample,
@@ -441,7 +444,7 @@ class EvalRunner:
                 )
                 results[index] = result
                 if checkpoint is not None:
-                    checkpoint.save(result)
+                    await checkpoint.save_async(result)
 
         async with asyncio.TaskGroup() as group:
             for index, (sample, attempt) in enumerate(attempt_plan):

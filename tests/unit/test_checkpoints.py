@@ -1,5 +1,6 @@
 """Crash recovery must preserve completed evidence and reject changed inputs."""
 
+import threading
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -10,12 +11,17 @@ from agentic_evalkit.errors import DatasetIntegrityError, ManifestValidationErro
 from agentic_evalkit.models import (
     DatasetRef,
     EvalRunManifest,
+    EvalRunResult,
     EvalSample,
     ExecutionStatus,
+    GradeResult,
+    GradeStatus,
     NormalizedExecutionResult,
     ResolvedDataset,
     SampleResult,
 )
+from agentic_evalkit.redaction import DEFAULT_REDACTION_POLICY, RedactionPolicy, apply_redaction
+from agentic_evalkit.redaction.scrub import CompiledRedactionPolicy, redact_sample
 
 
 def _manifest() -> EvalRunManifest:
@@ -120,3 +126,94 @@ def test_checksum_corruption_is_detected_before_a_result_is_reused(tmp_path: Pat
         _begin(store)
         with pytest.raises(DatasetIntegrityError, match="checksum"):
             store.completed()
+
+
+def test_checkpoint_configures_wal_normal_sync_and_busy_timeout(tmp_path: Path) -> None:
+    with RunCheckpoint(tmp_path) as store:
+        journal_mode = store.connection.execute("PRAGMA journal_mode").fetchone()
+        synchronous = store.connection.execute("PRAGMA synchronous").fetchone()
+        busy_timeout = store.connection.execute("PRAGMA busy_timeout").fetchone()
+
+        assert journal_mode is not None
+        assert str(journal_mode[0]).lower() == "wal"
+        assert synchronous == (1,)  # SQLite NORMAL
+        assert busy_timeout is not None
+        assert int(busy_timeout[0]) >= 1000
+
+
+def test_redact_sample_matches_apply_redaction_exactly() -> None:
+    now = datetime.now(UTC)
+    sample_result = SampleResult(
+        sample=EvalSample(
+            sample_id="case",
+            input={"question": "use key sk-abcdefghijklmnopqrstuv"},
+            source_digest="sha256:one",
+            adapter="mapped",
+        ),
+        execution=NormalizedExecutionResult(
+            sample_id="case",
+            attempt=1,
+            status=ExecutionStatus.COMPLETED,
+            started_at=now,
+            finished_at=now,
+            output={"answer": "ok", "token": "sk-abcdefghijklmnopqrstuv"},
+            error={"message": "leaked sk-abcdefghijklmnopqrstuv"},
+        ),
+        grade=GradeResult(
+            sample_id="case",
+            grader="exact",
+            status=GradeStatus.PASS,
+            score=1.0,
+            evidence={
+                "secret_key": "drop-me",
+                "note": "saw sk-abcdefghijklmnopqrstuv",
+            },
+            created_at=now,
+        ),
+    )
+    policy = RedactionPolicy(
+        secret_patterns=DEFAULT_REDACTION_POLICY.secret_patterns,
+        evidence_keys=("secret_key",),
+    )
+    envelope = EvalRunResult(
+        run_id="run-1",
+        manifest=_manifest(),
+        resolved_dataset=ResolvedDataset(dataset_id="data", revision="sha256:data"),
+        samples=(sample_result,),
+        started_at=now,
+    )
+    expected = apply_redaction(envelope, policy).samples[0]
+    compiled = CompiledRedactionPolicy.from_policy(policy)
+
+    assert redact_sample(sample_result, policy) == expected
+    assert redact_sample(sample_result, compiled) == expected
+
+    noop_policy = RedactionPolicy()
+    copied = redact_sample(sample_result, noop_policy)
+    assert copied == sample_result
+    assert copied is not sample_result
+
+
+def test_save_before_begin_raises_runtime_error(tmp_path: Path) -> None:
+    with RunCheckpoint(tmp_path) as store:
+        store.start("case", 1)
+        with pytest.raises(RuntimeError, match="begin must precede save"):
+            store.save(_result())
+
+
+def test_checkpoint_closes_writer_thread_cleanly_on_exit(tmp_path: Path) -> None:
+    before_names = {t.name for t in threading.enumerate()}
+    with RunCheckpoint(tmp_path) as store:
+        _begin(store)
+        store.start("case", 1)
+        store.save(_result())
+        store.flush()
+        active_names = {t.name for t in threading.enumerate()}
+        assert "agentic-evalkit-checkpoint-writer" in active_names
+
+    after_names = {t.name for t in threading.enumerate()}
+    assert "agentic-evalkit-checkpoint-writer" not in (after_names - before_names)
+    with pytest.raises(RuntimeError, match="context manager"):
+        _ = store.connection
+    with pytest.raises(RuntimeError, match="context manager"):
+        store.completed()
