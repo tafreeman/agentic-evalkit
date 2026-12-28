@@ -33,7 +33,10 @@ it doesn't run by default.
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import json
+import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -447,10 +450,7 @@ async def test_statistics_and_parquet_failure_is_recorded_not_fatal() -> None:
 
 @pytest.mark.asyncio
 async def test_is_valid_404_raises_dataset_not_found() -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
-        if request.url.path.endswith("/is-valid"):
-            return httpx.Response(404, json={"error": "not found"})
-        raise AssertionError(f"unexpected request {request.url}")
+    handler = _handler_with_override({"is-valid": httpx.Response(404, json={"error": "not found"})})
 
     client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
     hub = _FakeHub(sha="deadbeef")
@@ -463,10 +463,7 @@ async def test_is_valid_404_raises_dataset_not_found() -> None:
 
 @pytest.mark.asyncio
 async def test_is_valid_403_raises_dataset_access_denied() -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
-        if request.url.path.endswith("/is-valid"):
-            return httpx.Response(403, json={"error": "forbidden"})
-        raise AssertionError(f"unexpected request {request.url}")
+    handler = _handler_with_override({"is-valid": httpx.Response(403, json={"error": "forbidden"})})
 
     client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
     hub = _FakeHub(sha="deadbeef")
@@ -479,10 +476,9 @@ async def test_is_valid_403_raises_dataset_access_denied() -> None:
 
 @pytest.mark.asyncio
 async def test_is_valid_401_raises_dataset_access_denied() -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
-        if request.url.path.endswith("/is-valid"):
-            return httpx.Response(401, json={"error": "unauthorized"})
-        raise AssertionError(f"unexpected request {request.url}")
+    handler = _handler_with_override(
+        {"is-valid": httpx.Response(401, json={"error": "unauthorized"})}
+    )
 
     client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
     hub = _FakeHub(sha="deadbeef")
@@ -529,10 +525,7 @@ async def test_transport_error_on_is_valid_raises_provider_unavailable() -> None
 async def test_dataset_info_not_found_raises_dataset_not_found() -> None:
     from agentic_evalkit.errors import DatasetNotFound as ProviderDatasetNotFound
 
-    def handler(request: httpx.Request) -> httpx.Response:
-        if request.url.path.endswith("/is-valid"):
-            return httpx.Response(200, json=GSM8K_IS_VALID)
-        raise AssertionError(f"unexpected request {request.url}")
+    handler = _handler_with_override()
 
     client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
     hub = _FakeHub(datasets={"openai/gsm8k": ProviderDatasetNotFound(message="missing")})
@@ -575,10 +568,9 @@ async def test_429_then_200_succeeds() -> None:
 
 @pytest.mark.asyncio
 async def test_repeated_429_raises_dataset_rate_limited() -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
-        if request.url.path.endswith("/is-valid"):
-            return httpx.Response(429, headers={"Retry-After": "0"}, json={"error": "slow down"})
-        raise AssertionError(f"unexpected request {request.url}")
+    handler = _handler_with_override(
+        {"is-valid": httpx.Response(429, headers={"Retry-After": "0"}, json={"error": "slow down"})}
+    )
 
     client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
     hub = _FakeHub(sha="deadbeef")
@@ -593,11 +585,11 @@ async def test_repeated_429_raises_dataset_rate_limited() -> None:
 async def test_nonretryable_4xx_attempted_once() -> None:
     attempts = {"is-valid": 0}
 
-    def handler(request: httpx.Request) -> httpx.Response:
-        if request.url.path.endswith("/is-valid"):
-            attempts["is-valid"] += 1
-            return httpx.Response(404, json={"error": "not found"})
-        raise AssertionError(f"unexpected request {request.url}")
+    def is_valid_not_found(request: httpx.Request) -> httpx.Response:
+        attempts["is-valid"] += 1
+        return httpx.Response(404, json={"error": "not found"})
+
+    handler = _handler_with_override({"is-valid": is_valid_not_found})
 
     client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
     hub = _FakeHub(sha="deadbeef")
@@ -633,11 +625,13 @@ async def test_502_is_retried_and_recovers() -> None:
 
 @pytest.mark.asyncio
 async def test_connect_error_is_retried_then_raises_unavailable() -> None:
-    attempts = {"count": 0}
+    attempts = {"is-valid": 0}
 
-    def handler(request: httpx.Request) -> httpx.Response:
-        attempts["count"] += 1
+    def is_valid_connect_error(request: httpx.Request) -> httpx.Response:
+        attempts["is-valid"] += 1
         raise httpx.ConnectError("boom", request=request)
+
+    handler = _handler_with_override({"is-valid": is_valid_connect_error})
 
     client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
     hub = _FakeHub(sha="deadbeef")
@@ -646,7 +640,7 @@ async def test_connect_error_is_retried_then_raises_unavailable() -> None:
     with pytest.raises(DatasetProviderUnavailable):
         await provider.resolve(_gsm8k_ref())
     # 1 initial attempt + 2 retries = 3 total attempts.
-    assert attempts["count"] == 3
+    assert attempts["is-valid"] == 3
     await client.aclose()
 
 
@@ -856,9 +850,9 @@ async def test_healthcheck_reports_degraded_when_no_capability_is_usable() -> No
 
 @pytest.mark.asyncio
 async def test_check_is_valid_rejects_all_capabilities_false() -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
-        assert request.url.path.endswith("/is-valid")
-        return httpx.Response(200, json={"preview": False, "viewer": False})
+    handler = _handler_with_override(
+        {"is-valid": httpx.Response(200, json={"preview": False, "viewer": False})}
+    )
 
     client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
     hub = _FakeHub(sha="deadbeef")
@@ -915,10 +909,7 @@ async def test_malformed_splits_shape_raises_provider_unavailable() -> None:
 
 @pytest.mark.asyncio
 async def test_dataset_info_unexpected_exception_raises_provider_unavailable() -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
-        if request.url.path.endswith("/is-valid"):
-            return httpx.Response(200, json=GSM8K_IS_VALID)
-        raise AssertionError(f"unexpected request {request.url}")
+    handler = _handler_with_override()
 
     client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
     hub = _FakeHub(datasets={"openai/gsm8k": RuntimeError("Hub is down")})
@@ -1088,3 +1079,529 @@ def test_select_config_and_split_says_when_several_match() -> None:
     ref = DatasetRef(provider="huggingface", dataset_id="o/d")
     with pytest.raises(DatasetConfigRequired, match="multiple config/split combinations"):
         _select_config_and_split(ref, splits)
+
+
+# --- Concurrency: max_concurrency validation, two-phase resolve, prefetching ---
+
+
+def _pending_background_tasks() -> list[asyncio.Task[Any]]:
+    current = asyncio.current_task()
+    return [t for t in asyncio.all_tasks() if t is not current and not t.done()]
+
+
+@pytest.mark.parametrize("bad_value", [0, -1, -10, False])
+def test_max_concurrency_validation_rejects_invalid_values(bad_value: Any) -> None:
+    client = httpx.AsyncClient(transport=_gsm8k_transport())
+    hub = _FakeHub(sha="deadbeef")
+
+    with pytest.raises(ValueError, match="max_concurrency"):
+        HuggingFaceDatasetProvider(client=client, hub=hub, max_concurrency=bad_value)
+
+    with pytest.raises(ValueError, match="max_concurrency"):
+        HuggingFaceDatasetProvider.create(hub=hub, max_concurrency=bad_value)
+
+
+@pytest.mark.asyncio
+async def test_create_forwards_max_concurrency() -> None:
+    async with HuggingFaceDatasetProvider.create(max_concurrency=2) as provider:
+        assert provider._max_concurrency == 2
+
+
+@pytest.mark.asyncio
+async def test_resolve_runs_in_two_concurrent_phases() -> None:
+    """Six delayed calls complete in ~2 delay intervals, not 6 sequential ones."""
+    delay = 0.05
+    in_flight = 0
+    peak_phase1 = 0
+    peak_phase2 = 0
+    phase2_endpoints = {"size", "statistics", "parquet"}
+    payloads: dict[str, dict[str, Any]] = {
+        "is-valid": GSM8K_IS_VALID,
+        "splits": GSM8K_SPLITS,
+        "size": GSM8K_SIZE,
+        "statistics": GSM8K_STATISTICS,
+        "parquet": GSM8K_PARQUET,
+    }
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal in_flight, peak_phase1, peak_phase2
+        endpoint = request.url.path.rsplit("/", 1)[-1]
+        in_flight += 1
+        if endpoint in phase2_endpoints:
+            peak_phase2 = max(peak_phase2, in_flight)
+        else:
+            peak_phase1 = max(peak_phase1, in_flight)
+        try:
+            await asyncio.sleep(delay)
+            return httpx.Response(200, json=payloads[endpoint])
+        finally:
+            in_flight -= 1
+
+    class _DelayedHub(_FakeHub):
+        def dataset_info(
+            self, repo_id: str, *, revision: str | None = None, **kwargs: Any
+        ) -> _FakeDatasetInfo:
+            nonlocal in_flight, peak_phase1
+            in_flight += 1
+            peak_phase1 = max(peak_phase1, in_flight)
+            try:
+                time.sleep(delay)
+                return super().dataset_info(repo_id, revision=revision, **kwargs)
+            finally:
+                in_flight -= 1
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    hub = _DelayedHub(datasets={"openai/gsm8k": _dataset_info_from_fixture(GSM8K_DATASET_INFO)})
+    provider = HuggingFaceDatasetProvider(client=client, hub=hub)
+
+    started = time.monotonic()
+    resolved = await provider.resolve(_gsm8k_ref())
+    elapsed = time.monotonic() - started
+
+    assert resolved.row_count == 1319
+    assert resolved.schema_metadata["size_available"] is True
+    assert resolved.schema_metadata["statistics_available"] is True
+    assert resolved.schema_metadata["parquet_available"] is True
+    assert peak_phase1 == 3
+    assert peak_phase2 == 3
+    # Two concurrent phases should finish far faster than 6 sequential delays (0.30s).
+    assert elapsed < delay * 4.5
+    assert _pending_background_tasks() == []
+    await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_resolve_phase_one_precedence_is_deterministic() -> None:
+    """Simultaneous phase-one failures follow precedence: is-valid > dataset_info > splits."""
+    gate = asyncio.Event()
+
+    async def all_fail_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/is-valid"):
+            await gate.wait()
+            return httpx.Response(404, json={"error": "not found"})
+        if request.url.path.endswith("/splits"):
+            gate.set()
+            return httpx.Response(422, json={"error": "bad config"})
+        raise AssertionError(f"unexpected request {request.url}")
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(all_fail_handler))
+    hub = _FakeHub(datasets={"openai/gsm8k": RuntimeError("hub down")})
+    provider = HuggingFaceDatasetProvider(client=client, hub=hub, sleep=_no_op_sleep, max_retries=0)
+
+    # _check_is_valid (DatasetNotFound) takes precedence over dataset_info and splits.
+    with pytest.raises(DatasetNotFound):
+        await provider.resolve(_gsm8k_ref())
+    assert _pending_background_tasks() == []
+    await client.aclose()
+
+    # When /is-valid succeeds, _fetch_dataset_info takes precedence over /splits.
+    info_gate = asyncio.Event()
+
+    async def info_and_splits_fail(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/is-valid"):
+            return httpx.Response(200, json=GSM8K_IS_VALID)
+        if request.url.path.endswith("/splits"):
+            await info_gate.wait()
+            return httpx.Response(422, json={"error": "bad config"})
+        raise AssertionError(f"unexpected request {request.url}")
+
+    class _SignalingFailingHub(_FakeHub):
+        def dataset_info(
+            self, repo_id: str, *, revision: str | None = None, **kwargs: Any
+        ) -> _FakeDatasetInfo:
+            info_gate.set()
+            return super().dataset_info(repo_id, revision=revision, **kwargs)
+
+    client2 = httpx.AsyncClient(transport=httpx.MockTransport(info_and_splits_fail))
+    hub2 = _SignalingFailingHub(datasets={"openai/gsm8k": DatasetNotFound(message="missing")})
+    provider2 = HuggingFaceDatasetProvider(
+        client=client2, hub=hub2, sleep=_no_op_sleep, max_retries=0
+    )
+
+    with pytest.raises(DatasetNotFound):
+        await provider2.resolve(_gsm8k_ref())
+    assert _pending_background_tasks() == []
+    await client2.aclose()
+
+
+@pytest.mark.asyncio
+async def test_resolve_phase_one_cancels_slow_siblings_on_failure() -> None:
+    """When /is-valid fails immediately, a slow /splits sibling is cancelled cleanly."""
+    splits_started = asyncio.Event()
+    splits_cancelled = False
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal splits_cancelled
+        if request.url.path.endswith("/is-valid"):
+            await splits_started.wait()
+            return httpx.Response(403, json={"error": "forbidden"})
+        if request.url.path.endswith("/splits"):
+            splits_started.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                splits_cancelled = True
+                raise
+        raise AssertionError(f"unexpected request {request.url}")
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    hub = _FakeHub(datasets={"openai/gsm8k": _dataset_info_from_fixture(GSM8K_DATASET_INFO)})
+    provider = HuggingFaceDatasetProvider(client=client, hub=hub, sleep=_no_op_sleep, max_retries=0)
+
+    with pytest.raises(DatasetAccessDenied):
+        await provider.resolve(_gsm8k_ref())
+
+    assert splits_cancelled is True
+    assert _pending_background_tasks() == []
+    await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_resolve_phase_two_out_of_order_is_deterministic() -> None:
+    """Phase-two helpers return isolated metadata/digests regardless of arrival order."""
+    delays = {"parquet": 0.0, "statistics": 0.02, "size": 0.04}
+    payloads: dict[str, dict[str, Any]] = {
+        "is-valid": GSM8K_IS_VALID,
+        "splits": GSM8K_SPLITS,
+        "size": GSM8K_SIZE,
+        "statistics": GSM8K_STATISTICS,
+        "parquet": GSM8K_PARQUET,
+    }
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        endpoint = request.url.path.rsplit("/", 1)[-1]
+        if endpoint in delays:
+            await asyncio.sleep(delays[endpoint])
+        return httpx.Response(200, json=payloads[endpoint])
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    hub = _FakeHub(datasets={"openai/gsm8k": _dataset_info_from_fixture(GSM8K_DATASET_INFO)})
+    provider = HuggingFaceDatasetProvider(client=client, hub=hub)
+
+    resolved = await provider.resolve(_gsm8k_ref())
+
+    assert resolved.row_count == 1319
+    assert list(resolved.provider_response_digests.keys()) == ["size", "statistics", "parquet"]
+    assert resolved.schema_metadata["size_available"] is True
+    assert resolved.schema_metadata["statistics_available"] is True
+    assert resolved.schema_metadata["parquet_available"] is True
+    assert len(resolved.selected_files) > 0
+    await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_resolve_external_cancellation_cleans_up_child_tasks() -> None:
+    """Cancelling resolve() during phase 1 or phase 2 leaves no leaked tasks."""
+    phase1_entered = asyncio.Event()
+    phase1_cancelled = False
+
+    async def phase1_hang(request: httpx.Request) -> httpx.Response:
+        nonlocal phase1_cancelled
+        if request.url.path.endswith("/splits"):
+            phase1_entered.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                phase1_cancelled = True
+                raise
+        return httpx.Response(200, json=GSM8K_IS_VALID)
+
+    client1 = httpx.AsyncClient(transport=httpx.MockTransport(phase1_hang))
+    hub = _FakeHub(datasets={"openai/gsm8k": _dataset_info_from_fixture(GSM8K_DATASET_INFO)})
+    provider1 = HuggingFaceDatasetProvider(client=client1, hub=hub)
+
+    task1 = asyncio.create_task(provider1.resolve(_gsm8k_ref()))
+    await phase1_entered.wait()
+    task1.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task1
+    assert phase1_cancelled is True
+    assert _pending_background_tasks() == []
+    await client1.aclose()
+
+    phase2_entered = asyncio.Event()
+    phase2_cancelled = False
+
+    async def phase2_hang(request: httpx.Request) -> httpx.Response:
+        nonlocal phase2_cancelled
+        endpoint = request.url.path.rsplit("/", 1)[-1]
+        if endpoint == "is-valid":
+            return httpx.Response(200, json=GSM8K_IS_VALID)
+        if endpoint == "splits":
+            return httpx.Response(200, json=GSM8K_SPLITS)
+        if endpoint == "size":
+            phase2_entered.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                phase2_cancelled = True
+                raise
+        payload = GSM8K_STATISTICS if endpoint == "statistics" else GSM8K_PARQUET
+        return httpx.Response(200, json=payload)
+
+    client2 = httpx.AsyncClient(transport=httpx.MockTransport(phase2_hang))
+    provider2 = HuggingFaceDatasetProvider(client=client2, hub=hub)
+
+    task2 = asyncio.create_task(provider2.resolve(_gsm8k_ref()))
+    await phase2_entered.wait()
+    task2.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task2
+    assert phase2_cancelled is True
+    assert _pending_background_tasks() == []
+    await client2.aclose()
+
+
+def _make_rows_response(offset: int, length: int, total_rows: int | None) -> httpx.Response:
+    actual_len = length if total_rows is None else max(0, min(length, total_rows - offset))
+    payload: dict[str, Any] = {
+        "rows": [{"row_idx": offset + i, "row": {"idx": offset + i}} for i in range(actual_len)],
+    }
+    if total_rows is not None:
+        payload["num_rows_total"] = total_rows
+    return httpx.Response(200, json=payload)
+
+
+@pytest.mark.asyncio
+async def test_iter_records_prefetches_concurrently_and_preserves_order() -> None:
+    """Pages overlap up to max_concurrency and yield in exact order despite reverse delays."""
+    in_flight = 0
+    peak_in_flight = 0
+    requested_pages: list[tuple[int, int]] = []
+    total_rows = 500
+
+    async def rows_handler(request: httpx.Request) -> httpx.Response:
+        nonlocal in_flight, peak_in_flight
+        if not request.url.path.endswith("/rows"):
+            return _handler_with_override()(request)
+        offset = int(request.url.params["offset"])
+        length = int(request.url.params["length"])
+        requested_pages.append((offset, length))
+        in_flight += 1
+        peak_in_flight = max(peak_in_flight, in_flight)
+        try:
+            # Earlier pages sleep longer so later pages complete out of order.
+            page_index = offset // 100
+            await asyncio.sleep(max(0.005, 0.04 - page_index * 0.008))
+            return _make_rows_response(offset, length, total_rows)
+        finally:
+            in_flight -= 1
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(rows_handler))
+    hub = _FakeHub(datasets={"openai/gsm8k": _dataset_info_from_fixture(GSM8K_DATASET_INFO)})
+    provider = HuggingFaceDatasetProvider(client=client, hub=hub, max_concurrency=3)
+    resolved = await provider.resolve(_gsm8k_ref())
+    resolved = resolved.model_copy(update={"row_count": total_rows})
+
+    records = [record async for record in provider.iter_records(resolved, offset=0, limit=None)]
+
+    assert peak_in_flight == 3
+    assert [record.row_id for record in records] == [str(i) for i in range(total_rows)]
+    assert requested_pages == [(0, 100), (100, 100), (200, 100), (300, 100), (400, 100)]
+    assert _pending_background_tasks() == []
+    await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_iter_records_avoids_speculative_fetches_past_limit_or_row_count() -> None:
+    """Known page plan never schedules pages beyond limit or dataset.row_count."""
+    requested_pages: list[tuple[int, int]] = []
+
+    def rows_handler(request: httpx.Request) -> httpx.Response:
+        offset = int(request.url.params["offset"])
+        length = int(request.url.params["length"])
+        requested_pages.append((offset, length))
+        return _make_rows_response(offset, length, 500)
+
+    handler = _handler_with_override({"rows": rows_handler})
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    hub = _FakeHub(datasets={"openai/gsm8k": _dataset_info_from_fixture(GSM8K_DATASET_INFO)})
+    provider = HuggingFaceDatasetProvider(client=client, hub=hub, max_concurrency=4)
+    resolved = (await provider.resolve(_gsm8k_ref())).model_copy(update={"row_count": 500})
+
+    # 1. Limit of 250 plans exactly 3 pages and does not fetch offset=300.
+    records = [r async for r in provider.iter_records(resolved, offset=0, limit=250)]
+    assert len(records) == 250
+    assert requested_pages == [(0, 100), (100, 100), (200, 50)]
+
+    # 2. Offset near row_count plans only the remaining slice.
+    requested_pages.clear()
+    tail = [r async for r in provider.iter_records(resolved, offset=450, limit=None)]
+    assert len(tail) == 50
+    assert requested_pages == [(450, 50)]
+
+    # 3. Zero limit or offset >= row_count makes zero requests.
+    requested_pages.clear()
+    assert [r async for r in provider.iter_records(resolved, offset=0, limit=0)] == []
+    assert [r async for r in provider.iter_records(resolved, offset=500, limit=None)] == []
+    assert requested_pages == []
+
+    # 4. Unknown row_count with explicit limit plans exactly limit rows.
+    requested_pages.clear()
+    unknown_size = resolved.model_copy(update={"row_count": None})
+    limited = [r async for r in provider.iter_records(unknown_size, offset=10, limit=150)]
+    assert len(limited) == 150
+    assert requested_pages == [(10, 100), (110, 50)]
+    await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_iter_records_awaits_first_page_when_limit_and_row_count_are_none() -> None:
+    """When both limit and row_count are None, page 0 runs alone before concurrent follow-ups."""
+    in_flight = 0
+    peak_during_first = 0
+    peak_after_first = 0
+    first_page_done = False
+    requested_pages: list[tuple[int, int]] = []
+
+    async def rows_handler(request: httpx.Request) -> httpx.Response:
+        nonlocal in_flight, peak_during_first, peak_after_first, first_page_done
+        if not request.url.path.endswith("/rows"):
+            return _handler_with_override({"size": httpx.Response(500, json={"error": "no size"})})(
+                request
+            )
+        offset = int(request.url.params["offset"])
+        length = int(request.url.params["length"])
+        requested_pages.append((offset, length))
+        in_flight += 1
+        if not first_page_done:
+            peak_during_first = max(peak_during_first, in_flight)
+        else:
+            peak_after_first = max(peak_after_first, in_flight)
+        try:
+            await asyncio.sleep(0.02)
+            return _make_rows_response(offset, length, 350)
+        finally:
+            in_flight -= 1
+            if offset == 0:
+                first_page_done = True
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(rows_handler))
+    hub = _FakeHub(datasets={"openai/gsm8k": _dataset_info_from_fixture(GSM8K_DATASET_INFO)})
+    provider = HuggingFaceDatasetProvider(
+        client=client, hub=hub, sleep=_no_op_sleep, max_retries=0, max_concurrency=3
+    )
+    resolved = await provider.resolve(_gsm8k_ref())
+    assert resolved.row_count is None
+
+    records = [r async for r in provider.iter_records(resolved, offset=0, limit=None)]
+
+    assert peak_during_first == 1
+    assert peak_after_first == 3
+    assert requested_pages == [(0, 100), (100, 100), (200, 100), (300, 50)]
+    assert [r.row_id for r in records] == [str(i) for i in range(350)]
+    assert _pending_background_tasks() == []
+    await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_iter_records_early_close_cancels_pending_prefetch_tasks() -> None:
+    """Closing the iterator early cancels and awaits all in-flight prefetch tasks."""
+    cancelled_offsets: list[int] = []
+    prefetch_started = asyncio.Event()
+    started_prefetch_count = 0
+
+    async def rows_handler(request: httpx.Request) -> httpx.Response:
+        nonlocal started_prefetch_count
+        if not request.url.path.endswith("/rows"):
+            return _handler_with_override()(request)
+        offset = int(request.url.params["offset"])
+        length = int(request.url.params["length"])
+        if offset == 0:
+            await prefetch_started.wait()
+            return _make_rows_response(offset, length, 500)
+        started_prefetch_count += 1
+        if started_prefetch_count == 3:
+            prefetch_started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cancelled_offsets.append(offset)
+            raise
+        raise AssertionError("unreachable")
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(rows_handler))
+    hub = _FakeHub(datasets={"openai/gsm8k": _dataset_info_from_fixture(GSM8K_DATASET_INFO)})
+    provider = HuggingFaceDatasetProvider(client=client, hub=hub, max_concurrency=4)
+    resolved = (await provider.resolve(_gsm8k_ref())).model_copy(update={"row_count": 500})
+
+    async with contextlib.aclosing(provider.iter_records(resolved, offset=0, limit=None)) as stream:
+        first = await anext(stream)
+        assert first.row_id == "0"
+
+    assert sorted(cancelled_offsets) == [100, 200, 300]
+    assert _pending_background_tasks() == []
+    await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_iter_records_short_page_and_error_cancel_pending_prefetch_tasks() -> None:
+    """A short page (without total_rows) or page error cancels remaining prefetch tasks."""
+    # Case 1: short page with total_rows=None cancels prefetched pages.
+    short_cancelled: list[int] = []
+    short_started = asyncio.Event()
+    short_prefetch_count = 0
+
+    async def short_page_handler(request: httpx.Request) -> httpx.Response:
+        nonlocal short_prefetch_count
+        if not request.url.path.endswith("/rows"):
+            return _handler_with_override()(request)
+        offset = int(request.url.params["offset"])
+        if offset == 0:
+            await short_started.wait()
+            return _make_rows_response(0, 30, None)
+        short_prefetch_count += 1
+        if short_prefetch_count == 2:
+            short_started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            short_cancelled.append(offset)
+            raise
+        raise AssertionError("unreachable")
+
+    client1 = httpx.AsyncClient(transport=httpx.MockTransport(short_page_handler))
+    hub = _FakeHub(datasets={"openai/gsm8k": _dataset_info_from_fixture(GSM8K_DATASET_INFO)})
+    provider1 = HuggingFaceDatasetProvider(client=client1, hub=hub, max_concurrency=3)
+    resolved1 = (await provider1.resolve(_gsm8k_ref())).model_copy(update={"row_count": 500})
+
+    records = [r async for r in provider1.iter_records(resolved1, offset=0, limit=None)]
+    assert len(records) == 30
+    assert sorted(short_cancelled) == [100, 200]
+    assert _pending_background_tasks() == []
+    await client1.aclose()
+
+    # Case 2: error on head page cancels prefetched pages and propagates typed error.
+    error_cancelled: list[int] = []
+    error_started = asyncio.Event()
+    error_prefetch_count = 0
+
+    async def error_page_handler(request: httpx.Request) -> httpx.Response:
+        nonlocal error_prefetch_count
+        if not request.url.path.endswith("/rows"):
+            return _handler_with_override()(request)
+        offset = int(request.url.params["offset"])
+        if offset == 0:
+            await error_started.wait()
+            return httpx.Response(503, json={"error": "overloaded"})
+        error_prefetch_count += 1
+        if error_prefetch_count == 2:
+            error_started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            error_cancelled.append(offset)
+            raise
+        raise AssertionError("unreachable")
+
+    client2 = httpx.AsyncClient(transport=httpx.MockTransport(error_page_handler))
+    provider2 = HuggingFaceDatasetProvider(
+        client=client2, hub=hub, sleep=_no_op_sleep, max_retries=0, max_concurrency=3
+    )
+    resolved2 = (await provider2.resolve(_gsm8k_ref())).model_copy(update={"row_count": 500})
+
+    with pytest.raises(DatasetProviderUnavailable):
+        _ = [r async for r in provider2.iter_records(resolved2, offset=0, limit=None)]
+    assert sorted(error_cancelled) == [100, 200]
+    assert _pending_background_tasks() == []
+    await client2.aclose()
