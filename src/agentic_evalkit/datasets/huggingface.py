@@ -53,7 +53,8 @@ from __future__ import annotations
 import asyncio
 import random
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from collections import deque
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Final, Protocol, cast, runtime_checkable
@@ -114,6 +115,7 @@ ErrorContext = dict[str, ErrorContextValue | SecretValue]
 _VIEWER_BASE_URL: Final[str] = "https://datasets-server.huggingface.co"
 _HEALTHCHECK_DATASET: Final[str] = "openai/gsm8k"
 _MAX_PAGE_LIMIT: Final[int] = 100
+_DEFAULT_MAX_CONCURRENCY: Final[int] = 4
 _DEFAULT_MAX_RETRIES: Final[int] = 3
 _DEFAULT_TIMEOUT_SECONDS: Final[float] = 30.0
 _HEALTHCHECK_TIMEOUT_SECONDS: Final[float] = 5.0
@@ -293,6 +295,49 @@ class _DatasetInfoSummary:
     gated: bool
 
 
+@dataclass(frozen=True, slots=True)
+class _SizeOutcome:
+    """Isolated result of a best-effort ``/size`` call."""
+
+    row_count: int | None
+    schema_metadata: dict[str, ModelJsonValue]
+    digests: dict[str, str]
+
+
+@dataclass(frozen=True, slots=True)
+class _StatisticsOutcome:
+    """Isolated result of a best-effort ``/statistics`` call."""
+
+    schema_metadata: dict[str, ModelJsonValue]
+    digests: dict[str, str]
+
+
+@dataclass(frozen=True, slots=True)
+class _ParquetOutcome:
+    """Isolated result of a best-effort ``/parquet`` call."""
+
+    selected_files: tuple[str, ...]
+    schema_metadata: dict[str, ModelJsonValue]
+    digests: dict[str, str]
+
+
+async def _cancel_tasks(tasks: Iterable[asyncio.Task[Any]]) -> None:
+    """Cancel all unfinished tasks and await their completion, suppressing exceptions."""
+    task_list = list(tasks)
+    if not task_list:
+        return
+    for task in task_list:
+        if not task.done():
+            task.cancel()
+    await asyncio.gather(*task_list, return_exceptions=True)
+
+
+def _validate_max_concurrency(max_concurrency: int) -> int:
+    if isinstance(max_concurrency, bool) or max_concurrency < 1:
+        raise ValueError(f"max_concurrency must be >= 1, got {max_concurrency!r}")
+    return max_concurrency
+
+
 class HuggingFaceDatasetProvider:
     """Dataset provider backed by the Hugging Face Hub and Dataset Viewer.
 
@@ -325,11 +370,13 @@ class HuggingFaceDatasetProvider:
         hub: _HubClient,
         max_retries: int = _DEFAULT_MAX_RETRIES,
         sleep: SleepFn = _default_sleep,
+        max_concurrency: int = _DEFAULT_MAX_CONCURRENCY,
     ) -> None:
         self._client = client
         self._hub = hub
         self._max_retries = max_retries
         self._sleep = sleep
+        self._max_concurrency = _validate_max_concurrency(max_concurrency)
 
     @classmethod
     def create(
@@ -339,6 +386,7 @@ class HuggingFaceDatasetProvider:
         max_retries: int = _DEFAULT_MAX_RETRIES,
         sleep: SleepFn = _default_sleep,
         timeout_seconds: float = _DEFAULT_TIMEOUT_SECONDS,
+        max_concurrency: int = _DEFAULT_MAX_CONCURRENCY,
     ) -> _OwnedProviderContext:
         """Return an async context manager owning a fresh ``AsyncClient``.
 
@@ -348,6 +396,7 @@ class HuggingFaceDatasetProvider:
         needs no token; ``HF_TOKEN``/the standard credential store are
         honored automatically for private or gated data).
         """
+        validated_concurrency = _validate_max_concurrency(max_concurrency)
         # The real HfApi class spells out its methods' keyword arguments
         # explicitly, rather than accepting a generic **kwargs catch-all
         # the way _HubClient's Protocol methods do. Because of that
@@ -368,6 +417,7 @@ class HuggingFaceDatasetProvider:
             max_retries=max_retries,
             sleep=sleep,
             timeout_seconds=timeout_seconds,
+            max_concurrency=validated_concurrency,
         )
 
     # --- search() -------------------------------------------------------
@@ -437,44 +487,32 @@ class HuggingFaceDatasetProvider:
         ``schema_metadata`` and resolution continues normally rather than
         being aborted.
         """
-        await self._check_is_valid(ref.dataset_id)
-        info = await self._fetch_dataset_info(ref)
-        splits = await self._fetch_splits(ref.dataset_id)
+        info, splits = await self._resolve_phase_one(ref)
         config, split = _select_config_and_split(ref, splits)
 
-        schema_metadata: dict[str, ModelJsonValue] = {}
-        provider_response_digests: dict[str, str] = {}
+        size_outcome, stats_outcome, parquet_outcome = await self._resolve_phase_two(
+            ref.dataset_id, config, split
+        )
 
-        row_count = await self._best_effort_size(
-            ref.dataset_id,
-            config,
-            split,
-            schema_metadata=schema_metadata,
-            digests=provider_response_digests,
-        )
-        await self._best_effort_statistics(
-            ref.dataset_id,
-            config,
-            split,
-            schema_metadata=schema_metadata,
-            digests=provider_response_digests,
-        )
-        selected_files = await self._best_effort_parquet(
-            ref.dataset_id,
-            config,
-            split,
-            schema_metadata=schema_metadata,
-            digests=provider_response_digests,
-        )
+        schema_metadata: dict[str, ModelJsonValue] = {
+            **size_outcome.schema_metadata,
+            **stats_outcome.schema_metadata,
+            **parquet_outcome.schema_metadata,
+        }
+        provider_response_digests: dict[str, str] = {
+            **size_outcome.digests,
+            **stats_outcome.digests,
+            **parquet_outcome.digests,
+        }
 
         return ResolvedDataset(
             dataset_id=ref.dataset_id,
             revision=info.revision,
             config=config,
             split=split,
-            selected_files=selected_files,
+            selected_files=parquet_outcome.selected_files,
             schema_metadata=schema_metadata,
-            row_count=row_count,
+            row_count=size_outcome.row_count,
             license=info.license,
             citation=info.citation,
             gated=info.gated,
@@ -482,6 +520,68 @@ class HuggingFaceDatasetProvider:
             retrieved_at=datetime.now(UTC),
             provider_response_digests=provider_response_digests,
         )
+
+    async def _resolve_phase_one(
+        self, ref: DatasetRef
+    ) -> tuple[_DatasetInfoSummary, list[dict[str, Any]]]:
+        """Run the three load-bearing phase-one calls concurrently.
+
+        Cancels sibling tasks on the first failure and raises a single error
+        using deterministic precedence: ``_check_is_valid``, then
+        ``_fetch_dataset_info``, then ``_fetch_splits``.
+        """
+        valid_task: asyncio.Task[None] = asyncio.create_task(self._check_is_valid(ref.dataset_id))
+        info_task: asyncio.Task[_DatasetInfoSummary] = asyncio.create_task(
+            self._fetch_dataset_info(ref)
+        )
+        splits_task: asyncio.Task[list[dict[str, Any]]] = asyncio.create_task(
+            self._fetch_splits(ref.dataset_id)
+        )
+        ordered_tasks: tuple[asyncio.Task[Any], ...] = (valid_task, info_task, splits_task)
+
+        try:
+            _done, pending = await asyncio.wait(ordered_tasks, return_when=asyncio.FIRST_EXCEPTION)
+            if pending:
+                await _cancel_tasks(pending)
+        except BaseException:
+            await _cancel_tasks(ordered_tasks)
+            raise
+
+        # Retrieve exceptions from all non-cancelled tasks first so none go unretrieved,
+        # then raise the highest-precedence failure.
+        first_error: BaseException | None = None
+        for task in ordered_tasks:
+            if not task.cancelled():
+                exc = task.exception()
+                if exc is not None and first_error is None:
+                    first_error = exc
+        if first_error is not None:
+            raise first_error
+
+        return info_task.result(), splits_task.result()
+
+    async def _resolve_phase_two(
+        self, dataset_id: str, config: str, split: str
+    ) -> tuple[_SizeOutcome, _StatisticsOutcome, _ParquetOutcome]:
+        """Run the three best-effort phase-two calls concurrently."""
+        size_task: asyncio.Task[_SizeOutcome] = asyncio.create_task(
+            self._best_effort_size(dataset_id, config, split)
+        )
+        stats_task: asyncio.Task[_StatisticsOutcome] = asyncio.create_task(
+            self._best_effort_statistics(dataset_id, config, split)
+        )
+        parquet_task: asyncio.Task[_ParquetOutcome] = asyncio.create_task(
+            self._best_effort_parquet(dataset_id, config, split)
+        )
+        phase_two_tasks: tuple[asyncio.Task[Any], ...] = (size_task, stats_task, parquet_task)
+        try:
+            size_res, stats_res, parquet_res = await asyncio.gather(
+                size_task, stats_task, parquet_task
+            )
+        except BaseException:
+            await _cancel_tasks(phase_two_tasks)
+            raise
+        return size_res, stats_res, parquet_res
 
     async def _check_is_valid(self, dataset_id: str) -> None:
         response = await self._get(
@@ -558,10 +658,7 @@ class HuggingFaceDatasetProvider:
         dataset_id: str,
         config: str,
         split: str,
-        *,
-        schema_metadata: dict[str, ModelJsonValue],
-        digests: dict[str, str],
-    ) -> int | None:
+    ) -> _SizeOutcome:
         try:
             response = await self._get(
                 "size",
@@ -570,28 +667,34 @@ class HuggingFaceDatasetProvider:
                 dataset_id=dataset_id,
             )
         except AgenticEvalkitError:
-            schema_metadata["size_available"] = False
-            return None
+            return _SizeOutcome(
+                row_count=None,
+                schema_metadata={"size_available": False},
+                digests={},
+            )
 
-        digests["size"] = _response_digest(response.content)
+        digests = {"size": _response_digest(response.content)}
         payload = response.json()
         for split_entry in payload.get("size", {}).get("splits", []):
             if split_entry.get("config") == config and split_entry.get("split") == split:
-                schema_metadata["size_available"] = True
                 num_rows = split_entry.get("num_rows")
-                return int(num_rows) if isinstance(num_rows, int) else None
-        schema_metadata["size_available"] = False
-        return None
+                return _SizeOutcome(
+                    row_count=int(num_rows) if isinstance(num_rows, int) else None,
+                    schema_metadata={"size_available": True},
+                    digests=digests,
+                )
+        return _SizeOutcome(
+            row_count=None,
+            schema_metadata={"size_available": False},
+            digests=digests,
+        )
 
     async def _best_effort_statistics(
         self,
         dataset_id: str,
         config: str,
         split: str,
-        *,
-        schema_metadata: dict[str, ModelJsonValue],
-        digests: dict[str, str],
-    ) -> None:
+    ) -> _StatisticsOutcome:
         try:
             response = await self._get(
                 "statistics",
@@ -600,23 +703,27 @@ class HuggingFaceDatasetProvider:
                 dataset_id=dataset_id,
             )
         except AgenticEvalkitError:
-            schema_metadata["statistics_available"] = False
-            return
+            return _StatisticsOutcome(
+                schema_metadata={"statistics_available": False},
+                digests={},
+            )
 
-        digests["statistics"] = _response_digest(response.content)
+        digests = {"statistics": _response_digest(response.content)}
         payload = response.json()
-        schema_metadata["statistics_available"] = True
-        schema_metadata["statistics_num_examples"] = payload.get("num_examples")
+        return _StatisticsOutcome(
+            schema_metadata={
+                "statistics_available": True,
+                "statistics_num_examples": payload.get("num_examples"),
+            },
+            digests=digests,
+        )
 
     async def _best_effort_parquet(
         self,
         dataset_id: str,
         config: str,
         split: str,
-        *,
-        schema_metadata: dict[str, ModelJsonValue],
-        digests: dict[str, str],
-    ) -> tuple[str, ...]:
+    ) -> _ParquetOutcome:
         try:
             response = await self._get(
                 "parquet",
@@ -625,10 +732,13 @@ class HuggingFaceDatasetProvider:
                 dataset_id=dataset_id,
             )
         except AgenticEvalkitError:
-            schema_metadata["parquet_available"] = False
-            return ()
+            return _ParquetOutcome(
+                selected_files=(),
+                schema_metadata={"parquet_available": False},
+                digests={},
+            )
 
-        digests["parquet"] = _response_digest(response.content)
+        digests = {"parquet": _response_digest(response.content)}
         payload = response.json()
         files = payload.get("parquet_files", [])
         selected = tuple(
@@ -636,8 +746,11 @@ class HuggingFaceDatasetProvider:
             for entry in files
             if entry.get("config") == config and entry.get("split") == split and "url" in entry
         )
-        schema_metadata["parquet_available"] = bool(selected)
-        return selected
+        return _ParquetOutcome(
+            selected_files=selected,
+            schema_metadata={"parquet_available": bool(selected)},
+            digests=digests,
+        )
 
     # --- preview() / iter_records() ---------------------------------------
 
@@ -679,23 +792,82 @@ class HuggingFaceDatasetProvider:
     async def iter_records(
         self, dataset: ResolvedDataset, *, offset: int = 0, limit: int | None = None
     ) -> AsyncIterator[SourceRecord]:
-        """Yield successive rows until ``limit``, upstream total, or an empty page."""
+        """Yield successive rows in offset order with bounded sliding-window prefetching."""
+        if limit is not None and limit <= 0:
+            return
+        if dataset.row_count is not None and offset >= dataset.row_count:
+            return
+
         remaining = limit
-        current_offset = offset
-        while remaining is None or remaining > 0:
-            page_limit = _MAX_PAGE_LIMIT if remaining is None else min(remaining, _MAX_PAGE_LIMIT)
-            page = await self.preview(dataset, offset=current_offset, limit=page_limit)
-            if not page.records:
-                return
-            for record in page.records:
-                yield record
-                if remaining is not None:
-                    remaining -= 1
-                    if remaining <= 0:
+        next_schedule_offset = offset
+        schedule_end: int | None
+        if dataset.row_count is not None and limit is not None:
+            schedule_end = min(dataset.row_count, offset + limit)
+        elif dataset.row_count is not None:
+            schedule_end = dataset.row_count
+        elif limit is not None:
+            schedule_end = offset + limit
+        else:
+            schedule_end = None
+
+        window: deque[tuple[int, int, asyncio.Task[SamplePage]]] = deque()
+
+        def _fill_window() -> None:
+            nonlocal next_schedule_offset
+            while len(window) < self._max_concurrency and (
+                schedule_end is None or next_schedule_offset < schedule_end
+            ):
+                if schedule_end is not None:
+                    page_limit = min(schedule_end - next_schedule_offset, _MAX_PAGE_LIMIT)
+                else:
+                    # Unknown total and no limit: fetch one page first to learn total_rows.
+                    if window:
+                        break
+                    page_limit = _MAX_PAGE_LIMIT
+                task = asyncio.create_task(
+                    self.preview(dataset, offset=next_schedule_offset, limit=page_limit)
+                )
+                window.append((next_schedule_offset, page_limit, task))
+                next_schedule_offset += page_limit
+
+        try:
+            _fill_window()
+            while window:
+                expected_offset, requested_limit, task = window.popleft()
+                page = await task
+                if not page.records:
+                    return
+
+                if page.total_rows is not None:
+                    if schedule_end is None:
+                        schedule_end = page.total_rows
+                    else:
+                        schedule_end = min(schedule_end, page.total_rows)
+
+                for record in page.records:
+                    yield record
+                    if remaining is not None:
+                        remaining -= 1
+                        if remaining <= 0:
+                            return
+
+                current_offset = expected_offset + len(page.records)
+                if page.total_rows is not None and current_offset >= page.total_rows:
+                    return
+
+                if len(page.records) < requested_limit:
+                    if page.total_rows is None:
                         return
-            current_offset += len(page.records)
-            if page.total_rows is not None and current_offset >= page.total_rows:
-                return
+                    # Upstream capped this page below requested_limit while reporting more
+                    # rows; discard misaligned prefetches and continue from current_offset.
+                    await _cancel_tasks(t for _, _, t in window)
+                    window.clear()
+                    next_schedule_offset = current_offset
+
+                _fill_window()
+        finally:
+            await _cancel_tasks(t for _, _, t in window)
+            window.clear()
 
     # --- healthcheck() ------------------------------------------------------
 
@@ -812,11 +984,13 @@ class _OwnedProviderContext:
         max_retries: int,
         sleep: SleepFn,
         timeout_seconds: float,
+        max_concurrency: int = _DEFAULT_MAX_CONCURRENCY,
     ) -> None:
         self._hub = hub
         self._max_retries = max_retries
         self._sleep = sleep
         self._timeout_seconds = timeout_seconds
+        self._max_concurrency = max_concurrency
         self._client: httpx.AsyncClient | None = None
         self._provider: HuggingFaceDatasetProvider | None = None
 
@@ -827,6 +1001,7 @@ class _OwnedProviderContext:
             hub=self._hub,
             max_retries=self._max_retries,
             sleep=self._sleep,
+            max_concurrency=self._max_concurrency,
         )
         return self._provider
 
