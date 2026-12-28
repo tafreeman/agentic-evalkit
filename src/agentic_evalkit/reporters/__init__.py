@@ -1,4 +1,4 @@
-"""Portable JSON, JSONL, Markdown, and HTML reporters."""
+"""Portable JSON, JSONL, Markdown, HTML, and JUnit XML reporters."""
 
 from collections.abc import Mapping
 from types import MappingProxyType
@@ -16,6 +16,7 @@ from agentic_evalkit.reporters.base import Reporter
 from agentic_evalkit.reporters.html import HtmlReporter
 from agentic_evalkit.reporters.json import JsonReporter
 from agentic_evalkit.reporters.jsonl import JsonlReporter
+from agentic_evalkit.reporters.junit import JunitReporter
 from agentic_evalkit.reporters.markdown import MarkdownReporter
 
 #: Maps each format's official name (like "json" or "html") to the reporter
@@ -33,6 +34,7 @@ REPORTER_FORMATS: Mapping[str, type[Reporter]] = MappingProxyType(
         "jsonl": JsonlReporter,
         "markdown": MarkdownReporter,
         "html": HtmlReporter,
+        "junit": JunitReporter,
     }
 )
 
@@ -52,7 +54,7 @@ REPORTER_FORMATS: Mapping[str, type[Reporter]] = MappingProxyType(
 #: report format and forgets to also wire up redaction for it, the test
 #: suite (CI) catches the mismatch and fails, instead of silently shipping
 #: a report format that never gets its secrets scrubbed.
-REDACTION_ROUTED_FORMATS: frozenset[str] = frozenset({"json", "jsonl", "markdown", "html"})
+REDACTION_ROUTED_FORMATS: frozenset[str] = frozenset({"json", "jsonl", "markdown", "html", "junit"})
 
 __all__ = [
     "DEFAULT_REDACTION_POLICY",
@@ -61,6 +63,7 @@ __all__ = [
     "HtmlReporter",
     "JsonReporter",
     "JsonlReporter",
+    "JunitReporter",
     "MarkdownReporter",
     "RedactionPolicy",
     "Reporter",

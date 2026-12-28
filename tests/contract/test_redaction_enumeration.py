@@ -106,6 +106,7 @@ def test_reporter_registry_lists_all_known_formats() -> None:
         reporters.JsonlReporter,
         reporters.MarkdownReporter,
         reporters.HtmlReporter,
+        reporters.JunitReporter,
     }
 
 

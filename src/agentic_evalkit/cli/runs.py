@@ -44,6 +44,7 @@ from __future__ import annotations
 
 import asyncio
 import importlib
+import math
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
@@ -90,6 +91,7 @@ from agentic_evalkit.models import (
     DatasetSelection,
     EvalRunManifest,
     EvalRunResult,
+    GradeResult,
     ResolvedDataset,
     SamplingPolicy,
     SourceRecord,
@@ -104,7 +106,7 @@ from agentic_evalkit.redaction import DEFAULT_REDACTION_POLICY, apply_redaction
 from agentic_evalkit.reporters import REPORTER_FORMATS
 from agentic_evalkit.runner import EvalRunner
 from agentic_evalkit.selection import planned_total_samples
-from agentic_evalkit.stats import build_report_aggregates
+from agentic_evalkit.stats import aggregate_run, build_report_aggregates
 from agentic_evalkit.targets.callable import CallableTarget
 from agentic_evalkit.targets.http import HttpTarget
 from agentic_evalkit.targets.subprocess import SubprocessTarget
@@ -576,6 +578,106 @@ def _checkpoint_required() -> None:
     )
 
 
+_OBJECTIVE_GRADER_TYPES: frozenset[str] = frozenset(
+    {"exact_match", "schema", "grounded_citation", "harness", "integrity"}
+)
+
+
+def _validate_run_gates(*, min_pass_rate: float | None, max_failures: int | None) -> None:
+    if min_pass_rate is not None and (
+        math.isnan(min_pass_rate) or math.isinf(min_pass_rate) or not (0.0 <= min_pass_rate <= 1.0)
+    ):
+        raise ManifestValidationError(
+            message=f"--min-pass-rate must be a finite float in [0.0, 1.0], got {min_pass_rate}",
+            context={
+                "errors": (
+                    {"path": "min_pass_rate", "message": "must be a finite float in [0.0, 1.0]"},
+                )
+            },
+        )
+    if max_failures is not None and max_failures < 0:
+        raise ManifestValidationError(
+            message=f"--max-failures must be a non-negative integer, got {max_failures}",
+            context={"errors": ({"path": "max_failures", "message": "must be >= 0"},)},
+        )
+
+
+def _is_gating_grade(grade: GradeResult) -> bool:
+    """Return whether ``grade`` is eligible to hard-gate a release under ADR-0007."""
+    if grade.hard_gate:
+        return True
+    if grade.grader_type in _OBJECTIVE_GRADER_TYPES:
+        return True
+    if grade.grader_type == "composite":
+        children = grade.evidence.get("children")
+        if isinstance(children, list):
+            return any(
+                isinstance(child, dict) and child.get("hard_gate") is True for child in children
+            )
+    return False
+
+
+def _enforce_calibration_gating(result: EvalRunResult, *, allow_advisory_gate: bool) -> None:
+    """Refuse hard gating when a run has only non-gating grades (ADR-0007)."""
+    if allow_advisory_gate:
+        return
+    graded = [sample.grade for sample in result.samples if sample.grade is not None]
+    if graded and not any(_is_gating_grade(grade) for grade in graded):
+        raise ManifestValidationError(
+            message=(
+                "refusing quality gate on advisory-only grades (hard_gate=False, ADR-0007); "
+                "use a calibrated or objective grader, or pass --allow-advisory-gate"
+            ),
+            context={
+                "errors": (
+                    {
+                        "path": "allow_advisory_gate",
+                        "message": "run contains only non-gating (hard_gate=False) grades",
+                    },
+                )
+            },
+        )
+
+
+def _evaluate_run_gates(
+    result: EvalRunResult,
+    *,
+    min_pass_rate: float | None,
+    max_failures: int | None,
+) -> tuple[bool, list[str]]:
+    """Evaluate active ``run`` quality gates from definitive graded outcomes only."""
+    stats = aggregate_run(result)
+    definitive_total = stats.passed + stats.failed + stats.partial
+    all_passed = True
+    verdicts: list[str] = []
+
+    if min_pass_rate is not None:
+        if definitive_total > 0:
+            observed_rate = stats.passed / definitive_total
+            passed = observed_rate >= min_pass_rate
+            observed_text = f"{observed_rate:.4f} ({stats.passed}/{definitive_total} definitive)"
+        else:
+            passed = False
+            observed_text = "n/a (0/0 definitive)"
+        all_passed = all_passed and passed
+        status_label = "PASS" if passed else "FAIL"
+        verdicts.append(
+            f"gate: {status_label} (metric=pass_rate observed={observed_text} "
+            f"threshold>={min_pass_rate:.4f})"
+        )
+
+    if max_failures is not None:
+        passed = stats.failed <= max_failures
+        all_passed = all_passed and passed
+        status_label = "PASS" if passed else "FAIL"
+        verdicts.append(
+            f"gate: {status_label} (metric=failures observed={stats.failed} "
+            f"threshold<={max_failures})"
+        )
+
+    return (all_passed, verdicts)
+
+
 @app.command()
 def run(
     manifest_path: Annotated[Path, typer.Argument(help="Path to a manifest YAML file.")],
@@ -599,6 +701,40 @@ def run(
     output_dir: Annotated[
         Path | None, typer.Option("--output-dir", help="Directory for the JSON report.")
     ] = None,
+    junit_output: Annotated[
+        Path | None,
+        typer.Option("--junit-output", help="Optional path to write a redacted JUnit XML report."),
+    ] = None,
+    min_pass_rate: Annotated[
+        float | None,
+        typer.Option(
+            "--min-pass-rate",
+            help=(
+                "Opt-in quality gate: minimum definitive pass rate in [0.0, 1.0]. "
+                "Exits with code 6 when breached."
+            ),
+        ),
+    ] = None,
+    max_failures: Annotated[
+        int | None,
+        typer.Option(
+            "--max-failures",
+            help=(
+                "Opt-in quality gate: maximum allowed graded failures (>= 0). "
+                "Exits with code 6 when breached."
+            ),
+        ),
+    ] = None,
+    allow_advisory_gate: Annotated[
+        bool,
+        typer.Option(
+            "--allow-advisory-gate",
+            help=(
+                "Allow quality gating on runs whose grades are advisory-only "
+                "(hard_gate=False under ADR-0007)."
+            ),
+        ),
+    ] = False,
     yes: Annotated[
         bool, typer.Option("--yes", help="Skip the interactive confirmation prompt.")
     ] = False,
@@ -625,6 +761,10 @@ def run(
     ] = False,
 ) -> None:
     """Run a manifest end to end and write a canonical JSON report."""
+    run_cli_command(
+        lambda: _validate_run_gates(min_pass_rate=min_pass_rate, max_failures=max_failures),
+        debug=debug,
+    )
     document = run_cli_command(lambda: load_manifest(manifest_path), debug=debug)
     if (resume or retry_interrupted) and checkpoint_dir is None:
         run_cli_command(lambda: _checkpoint_required(), debug=debug)
@@ -720,7 +860,10 @@ def run(
     result = run_cli_command(_action, debug=debug)
     result = _with_contamination(result, manifest)
 
-    report_path = write_canonical_report(result, output_dir or _default_output_dir())
+    resolved_output_dir = output_dir or _default_output_dir()
+    report_path, junit_path = _write_run_reports(
+        result, resolved_output_dir, junit_output=junit_output
+    )
 
     summary = result.summary
     console.print(
@@ -758,9 +901,24 @@ def run(
     # across multiple lines the way Rich's normal word-wrapping would do
     # once it hits the console's width.
     console.print(safe_text(f"report: {report_path}"), soft_wrap=True)
+    if junit_path is not None:
+        console.print(safe_text(f"junit: {junit_path}"), soft_wrap=True)
 
     if summary.errors > 0 or summary.timeouts > 0:
         raise typer.Exit(code=int(ExitCode.INFRASTRUCTURE_ERROR))
+
+    if min_pass_rate is not None or max_failures is not None:
+        run_cli_command(
+            lambda: _enforce_calibration_gating(result, allow_advisory_gate=allow_advisory_gate),
+            debug=debug,
+        )
+        gates_passed, verdicts = _evaluate_run_gates(
+            result, min_pass_rate=min_pass_rate, max_failures=max_failures
+        )
+        for verdict in verdicts:
+            console.print(safe_text(verdict), soft_wrap=True)
+        if not gates_passed:
+            raise typer.Exit(code=int(ExitCode.QUALITY_GATE_FAILED))
 
 
 def _failed_spill_count(result: EvalRunResult) -> int:
@@ -812,6 +970,28 @@ def _run_stamp() -> str:
     return datetime.now(UTC).strftime("%Y%m%dT%H%M%S%f")
 
 
+def _write_run_reports(
+    result: EvalRunResult, destination_dir: Path, *, junit_output: Path | None = None
+) -> tuple[Path, Path | None]:
+    """Redact ``result`` once, write canonical JSON, and optionally write JUnit XML."""
+    destination_dir.mkdir(parents=True, exist_ok=True)
+    report_path = destination_dir / f"{result.run_id}.json"
+    aggregates = build_report_aggregates(result)
+    redacted = apply_redaction(result, DEFAULT_REDACTION_POLICY)
+    # Look up each reporter through the central REPORTER_FORMATS registry
+    # rather than constructing one directly, so that only formats we've
+    # actually registered here -- and therefore verified go through
+    # redaction -- can be written. Redaction itself is still applied exactly
+    # once, immediately before any write (design §12).
+    REPORTER_FORMATS["json"]().write(redacted, report_path, aggregates=aggregates)
+    junit_path: Path | None = None
+    if junit_output is not None:
+        junit_path = REPORTER_FORMATS["junit"]().write(
+            redacted, junit_output, aggregates=aggregates
+        )
+    return (report_path, junit_path)
+
+
 def write_canonical_report(result: EvalRunResult, destination_dir: Path) -> Path:
     """Write ``result`` to disk as the standard run-report JSON, with secrets stripped out first.
 
@@ -840,18 +1020,7 @@ def write_canonical_report(result: EvalRunResult, destination_dir: Path) -> Path
     to the redaction step stays the single, obvious place in the code where
     secrets are ever removed.
     """
-    destination_dir.mkdir(parents=True, exist_ok=True)
-    report_path = destination_dir / f"{result.run_id}.json"
-    aggregates = build_report_aggregates(result)
-    # Look up the reporter through the central REPORTER_FORMATS registry
-    # rather than constructing one directly, so that only formats we've
-    # actually registered here -- and therefore verified go through
-    # redaction -- can be written. Redaction itself is still applied exactly
-    # once, immediately before the write (design §12).
-    reporter = REPORTER_FORMATS["json"]()
-    reporter.write(
-        apply_redaction(result, DEFAULT_REDACTION_POLICY), report_path, aggregates=aggregates
-    )
+    report_path, _ = _write_run_reports(result, destination_dir)
     return report_path
 
 
