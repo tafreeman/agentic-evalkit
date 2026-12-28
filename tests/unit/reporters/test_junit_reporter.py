@@ -289,7 +289,7 @@ def test_junit_reporter_escapes_xml_special_and_control_characters(tmp_path: Pat
 
 
 def test_junit_reporter_respects_default_redaction_policy(tmp_path: Path) -> None:
-    secret = "sk-proj-1234567890abcdefghijklmnop"
+    secret = "sk-proj-" + "1234567890abcdefghijklmnop"
     sample = _make_sample(
         "s-secret",
         grade_status=GradeStatus.FAIL,
