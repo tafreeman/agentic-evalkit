@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `run` takes `--sample-id`, `--filter` and `--offset`, and a manifest takes
+  `selection.sample_ids`, so you can run chosen samples without editing the
+  dataset. An unknown ID, or a filter that matches nothing, is an error.
 - `McpTarget` can call MCP servers that support only revision 2026-07-28, which
   has no `initialize` handshake. Other servers get the same messages as before
   (ADR-0031).
@@ -19,6 +22,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   command, `--help` included, used to import `claude-agent-sdk` and `mcp`
   whenever the `claude` extra was installed. Imports such as
   `from agentic_evalkit.targets import HttpTarget` work as before.
+- `selection.filter` in a manifest now takes effect. Earlier versions accepted
+  the field and ignored it, so a manifest that sets it now runs fewer samples,
+  or fails if the expression is not valid. A negative `offset` or `limit` is
+  also an error.
+- A checkpoint written by an earlier version cannot be resumed, because the
+  manifest it is checked against has gained `selection.sample_ids`. Finish the
+  run with the version that started it, or start again in a new folder.
 
 ### Fixed
 
