@@ -44,6 +44,7 @@ from agentic_evalkit.integrations import (
 from agentic_evalkit.models import (
     ContaminationMetadata,
     DatasetRef,
+    DatasetSelection,
     EvalRunManifest,
     EvalRunResult,
     EvalSample,
@@ -188,6 +189,10 @@ _EXEMPT: dict[type, frozenset[str]] = {
     #: a model regurgitating them can be caught; the exact value is the
     #: evidence a leak check matches on.
     ContaminationMetadata: frozenset({"canary_ids"}),
+    #: ``sample_ids`` holds exact dataset sample identifiers used for
+    #: targeted selection and pairing, never payload; rewriting an ID breaks
+    #: selection traceability while protecting nothing.
+    DatasetSelection: frozenset({"sample_ids"}),
 }
 
 

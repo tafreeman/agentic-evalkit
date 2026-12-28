@@ -188,6 +188,13 @@ the terminal is not interactive.
 Options:
 
 - `--limit <n>`: override the manifest's sample limit for this run.
+- `--offset <n>`: skip the first `n` samples. With `--sample-id` or `--filter`,
+  the offset and the limit count only the samples that matched.
+- `--sample-id <id>`: run only this sample. Repeat it to select several, which
+  run in dataset order. An ID that is not in the dataset stops the run with an
+  error, so a typo cannot quietly shrink the result.
+- `--filter <expression>`: run only the samples that match, as described in
+  [Select samples](#select-samples).
 - `--output-dir <path>`: the report and artifact root (default
   `agentic-evalkit-runs/`).
 - `--offline`: require the exact dataset resolution and page to be cached.
@@ -200,6 +207,35 @@ Options:
   stops with exit code 2, because your system may already have acted on it.
 - `--retry-interrupted`: with `--resume`, run the cut-off attempts again. Use it
   only after you check that repeating them is safe.
+
+### Select samples
+
+`--sample-id` and `--filter` narrow a run to the samples you are working on,
+without a second copy of the dataset. You can also set `sample_ids`, `filter`,
+`offset` and `limit` under `selection:` in the manifest, and a flag replaces the
+manifest's value for that run.
+
+```bash
+agentic-evalkit run eval.yaml --sample-id gsm8k:12 --sample-id gsm8k:40 --yes
+agentic-evalkit run eval.yaml --filter "metadata.level = 'hard' and not tag = slow" --yes
+```
+
+A filter tests `sample_id`, `tag` (or `tags`) and `metadata.<key>`, where nested
+keys are joined with dots.
+
+- `=` and `!=` compare one value. For `tag`, `=` means that the sample has it.
+- `in` and `not in` take a list, such as `sample_id in (a, b)`. With the field on
+  the right, such as `slow in tags`, they test whether it contains the value.
+- `and`, `or`, `not` and parentheses combine tests.
+
+Quote a metadata value that is text but looks like a number, `true` or `null`,
+because an unquoted one is read as that type: `metadata.year = 2024` matches the
+number and `metadata.year = '2024'` matches the text. A sample without the
+metadata key never matches `=` or `in`, and always matches `!=` and `not in`.
+
+A filter that matches nothing stops the run with an error. Both options read the
+dataset from the start, so on a large remote dataset expect more requests than a
+run that uses only `--limit`.
 
 `run` can build only targets of kind `callable`, `subprocess`, or `http`,
 and it recognizes only these built-in component names:

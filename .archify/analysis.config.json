@@ -34,7 +34,8 @@
         "src/agentic_evalkit/_version.py",
         "src/agentic_evalkit/events.py",
         "src/agentic_evalkit/artifacts.py",
-        "src/agentic_evalkit/provenance.py"
+        "src/agentic_evalkit/provenance.py",
+        "src/agentic_evalkit/selection.py"
       ],
       "domain": [
         "src/agentic_evalkit/graders/**",
@@ -79,7 +80,8 @@
         "src/agentic_evalkit/_version.py",
         "src/agentic_evalkit/events.py",
         "src/agentic_evalkit/artifacts.py",
-        "src/agentic_evalkit/provenance.py"
+        "src/agentic_evalkit/provenance.py",
+        "src/agentic_evalkit/selection.py"
       ],
       "domain": [
         "src/agentic_evalkit/graders/**",

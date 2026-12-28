@@ -199,6 +199,31 @@ def test_export_writes_manifest_params_and_recounted_metrics(tracking_uri: str) 
     assert data.metrics["evalkit.summary.errors"] == 1.0
 
 
+def test_export_logs_selection_sample_ids_and_filter(tracking_uri: str) -> None:
+    base = _run()
+    targeted = base.model_copy(
+        update={
+            "manifest": base.manifest.model_copy(
+                update={
+                    "selection": DatasetSelection(
+                        offset=1,
+                        limit=2,
+                        filter="tag=math",
+                        sample_ids=("gsm8k:main:test:0", "gsm8k:main:test:2"),
+                    )
+                }
+            )
+        }
+    )
+    mlflow_run_id = log_eval_run(targeted, tracking_uri=tracking_uri, experiment="evk")
+    params = _fetch(tracking_uri, mlflow_run_id).data.params
+
+    assert params["evalkit.selection.offset"] == "1"
+    assert params["evalkit.selection.limit"] == "2"
+    assert params["evalkit.selection.filter"] == "tag=math"
+    assert params["evalkit.selection.sample_ids"] == "gsm8k:main:test:0,gsm8k:main:test:2"
+
+
 def test_operational_failure_is_exported_as_its_own_outcome_not_as_a_task_failure(
     tracking_uri: str,
 ) -> None:

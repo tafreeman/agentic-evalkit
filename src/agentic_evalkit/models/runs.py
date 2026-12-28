@@ -15,15 +15,19 @@ class DatasetSelection(FrozenModel):
     """Which rows of a resolved dataset a run actually pulls from.
 
     Attributes:
-        offset: How many rows to skip from the start.
+        offset: How many rows to skip from the start (or from the start of
+            the matched subset when ``sample_ids`` or ``filter`` is set).
         limit: The maximum number of rows to use. Left unset to mean "no
             limit."
         filter: An optional filter expression narrowing which rows count.
+        sample_ids: Optional exact sample IDs to select in dataset order.
+            Empty means all samples are eligible.
     """
 
     offset: int = 0
     limit: int | None = None
     filter: str | None = None
+    sample_ids: tuple[str, ...] = ()
 
 
 class SamplingPolicy(FrozenModel):

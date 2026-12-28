@@ -1238,3 +1238,120 @@ def test_canonical_report_of_a_hook_run_contains_no_resolved_secret(
     assert _CRED_HOOK_ENV_NAME in text
     # ...but never the resolved secret VALUE.
     assert _CRED_HOOK_SECRET not in text
+
+
+def test_cli_run_supports_repeatable_sample_id_filter_and_offset(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dataset_path = tmp_path / "gsm8k_multi.jsonl"
+    dataset_path.write_text(
+        "\n".join(
+            [
+                '{"question":"q0","answer":"work\\n#### 0"}',
+                '{"question":"q1","answer":"work\\n#### 1"}',
+                '{"question":"q2","answer":"work\\n#### 2"}',
+                '{"question":"q3","answer":"work\\n#### 3"}',
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    manifest = EvalRunManifest(
+        run_name="cli-selection-test",
+        dataset_ref=DatasetRef(provider="local", dataset_id=str(dataset_path)),
+        adapter="gsm8k@1",
+        grader="normalized-exact@1",
+        target_name="cli-target",
+        attempts=1,
+        timeout_seconds=30.0,
+        concurrency=1,
+    )
+    document = ManifestDocument(
+        manifest=manifest,
+        target=CallableTargetConfig(
+            import_string="agentic_evalkit.examples.zero_target:zero_target"
+        ),
+    )
+    manifest_path = tmp_path / "eval.yaml"
+    manifest_path.write_text(dump_manifest(document), encoding="utf-8")
+
+    local_catalog = DatasetCatalog(
+        providers={"local": LocalDatasetProvider(allowed_roots=(tmp_path,))},
+        builtin_provider_names=(),
+    )
+    monkeypatch.setattr(cli_runs, "build_catalog", lambda *, offline: local_catalog)
+
+    out_ids = tmp_path / "out_ids"
+    id_run = runner.invoke(
+        app,
+        [
+            "run",
+            str(manifest_path),
+            "--sample-id",
+            "gsm8k:3",
+            "--sample-id",
+            "gsm8k:1",
+            "--output-dir",
+            str(out_ids),
+            "--yes",
+        ],
+    )
+    assert id_run.exit_code == 0, id_run.stdout
+    assert "sample_ids=gsm8k:3,gsm8k:1" in id_run.stdout
+    id_reports = list(out_ids.glob("*.json"))
+    assert len(id_reports) == 1
+    id_payload = json.loads(id_reports[0].read_text(encoding="utf-8"))
+    assert [s["sample"]["sample_id"] for s in id_payload["samples"]] == ["gsm8k:1", "gsm8k:3"]
+
+    out_filter = tmp_path / "out_filter"
+    filter_run = runner.invoke(
+        app,
+        [
+            "run",
+            str(manifest_path),
+            "--filter",
+            "sample_id in (gsm8k:0, gsm8k:2, gsm8k:3)",
+            "--offset",
+            "1",
+            "--limit",
+            "1",
+            "--output-dir",
+            str(out_filter),
+            "--yes",
+        ],
+    )
+    assert filter_run.exit_code == 0, filter_run.stdout
+    assert "filter='sample_id in (gsm8k:0, gsm8k:2, gsm8k:3)'" in filter_run.stdout
+    assert "offset=1" in filter_run.stdout
+    filter_reports = list(out_filter.glob("*.json"))
+    assert len(filter_reports) == 1
+    filter_payload = json.loads(filter_reports[0].read_text(encoding="utf-8"))
+    assert [s["sample"]["sample_id"] for s in filter_payload["samples"]] == ["gsm8k:2"]
+
+    bad_filter = runner.invoke(
+        app,
+        [
+            "run",
+            str(manifest_path),
+            "--filter",
+            "unknown_field=foo",
+            "--output-dir",
+            str(tmp_path / "out_bad"),
+            "--yes",
+        ],
+    )
+    assert bad_filter.exit_code != 0
+
+    missing_id = runner.invoke(
+        app,
+        [
+            "run",
+            str(manifest_path),
+            "--sample-id",
+            "gsm8k:999",
+            "--output-dir",
+            str(tmp_path / "out_missing"),
+            "--yes",
+        ],
+    )
+    assert missing_id.exit_code != 0
