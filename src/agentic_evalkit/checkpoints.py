@@ -153,7 +153,7 @@ class _CheckpointWorker:
             conn = sqlite3.connect(self._path)
             conn.execute(f"PRAGMA busy_timeout={_BUSY_TIMEOUT_MS}")
             conn.execute("PRAGMA journal_mode=WAL")
-            conn.execute("PRAGMA synchronous=NORMAL")
+            conn.execute("PRAGMA synchronous=FULL")
             conn.executescript(_SCHEMA_SQL)
         except BaseException as exc:
             if conn is not None:

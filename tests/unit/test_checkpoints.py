@@ -128,7 +128,7 @@ def test_checksum_corruption_is_detected_before_a_result_is_reused(tmp_path: Pat
             store.completed()
 
 
-def test_checkpoint_configures_wal_normal_sync_and_busy_timeout(tmp_path: Path) -> None:
+def test_checkpoint_configures_wal_full_sync_and_busy_timeout(tmp_path: Path) -> None:
     with RunCheckpoint(tmp_path) as store:
         journal_mode = store.connection.execute("PRAGMA journal_mode").fetchone()
         synchronous = store.connection.execute("PRAGMA synchronous").fetchone()
@@ -136,7 +136,7 @@ def test_checkpoint_configures_wal_normal_sync_and_busy_timeout(tmp_path: Path) 
 
         assert journal_mode is not None
         assert str(journal_mode[0]).lower() == "wal"
-        assert synchronous == (1,)  # SQLite NORMAL
+        assert synchronous == (2,)  # SQLite FULL: a started attempt survives power loss
         assert busy_timeout is not None
         assert int(busy_timeout[0]) >= 1000
 
