@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import threading
+import time
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
@@ -142,3 +144,105 @@ async def test_cancelled_run_does_not_replay_completed_attempts_without_opt_in(
                 ),
             ),
         )
+
+
+class _MultiCatalog:
+    def __init__(self, count: int) -> None:
+        self._count = count
+
+    async def resolve(self, ref: DatasetRef) -> ResolvedDataset:
+        return ResolvedDataset(dataset_id=ref.dataset_id, revision="sha256:multi")
+
+    async def iter_records(
+        self, dataset: ResolvedDataset, *, offset: int = 0, limit: int | None = None
+    ) -> AsyncIterator[SourceRecord]:
+        end = self._count if limit is None else min(self._count, offset + limit)
+        for index in range(offset, end):
+            yield SourceRecord(
+                row_id=f"s{index}",
+                data={"answer": f"ans-{index}"},
+                digest=f"sha256:{index}",
+            )
+
+
+class _ConcurrentTarget:
+    def __init__(self, delay_seconds: float = 0.01) -> None:
+        self._delay_seconds = delay_seconds
+
+    async def execute(
+        self, sample: EvalSample, *, attempt: int, timeout_seconds: float | None
+    ) -> NormalizedExecutionResult:
+        await asyncio.sleep(self._delay_seconds)
+        now = datetime.now(UTC)
+        return NormalizedExecutionResult(
+            sample_id=sample.sample_id,
+            attempt=attempt,
+            status=ExecutionStatus.COMPLETED,
+            output={"answer": sample.reference, "token": "sk-abcdefghijklmnopqrstuv"},
+            started_at=now,
+            finished_at=now,
+        )
+
+
+@pytest.mark.asyncio
+async def test_checkpoint_writes_do_not_block_concurrent_event_loop_heartbeat(
+    tmp_path: Path,
+) -> None:
+    sample_count = 16
+    runner = EvalRunner(
+        catalog=_MultiCatalog(sample_count),
+        adapters={"fixture": _Adapter()},
+        targets={"fixture": _ConcurrentTarget(delay_seconds=0.01)},
+        graders={"fixture": _Grader()},
+        artifact_store=ArtifactStore(tmp_path / "artifacts"),
+    )
+    manifest = _manifest().model_copy(update={"concurrency": 4})
+    checkpoint_dir = tmp_path / "checkpoint"
+
+    with RunCheckpoint(checkpoint_dir) as checkpoint:
+        # Inject a 120 ms stall into the writer thread via a queued operation
+        # while the heartbeat task runs on the asyncio event loop. If SQLite
+        # work ran on the event loop, this delay would freeze the heartbeat.
+        ticks_during_slow_write = 0
+        stop_slow_hb = False
+
+        async def _slow_write_heartbeat() -> None:
+            nonlocal ticks_during_slow_write
+            while not stop_slow_hb:
+                await asyncio.sleep(0.005)
+                ticks_during_slow_write += 1
+
+        hb_slow = asyncio.create_task(_slow_write_heartbeat())
+        await checkpoint._call_async(lambda _conn: time.sleep(0.12))
+        stop_slow_hb = True
+        await hb_slow
+        assert ticks_during_slow_write >= 5
+
+        # Now run a concurrent evaluation with checkpointing active and verify
+        # the heartbeat continues ticking smoothly without stalling the loop.
+        run_ticks = 0
+        stop_run_hb = False
+
+        async def _run_heartbeat() -> None:
+            nonlocal run_ticks
+            while not stop_run_hb:
+                await asyncio.sleep(0.005)
+                run_ticks += 1
+
+        hb_run = asyncio.create_task(_run_heartbeat())
+        run_result = await runner.run(manifest, checkpoint=checkpoint)
+        stop_run_hb = True
+        await hb_run
+
+        assert len(run_result.samples) == sample_count
+        assert run_ticks >= 4
+        completed = checkpoint.completed()
+        assert len(completed) == sample_count
+        for saved in completed.values():
+            assert "abcdefghijklmnopqrstuv" not in saved.model_dump_json()
+
+    # Verify clean writer thread shutdown after exiting RunCheckpoint.
+    writer_threads = [
+        t for t in threading.enumerate() if t.name == "agentic-evalkit-checkpoint-writer"
+    ]
+    assert writer_threads == []

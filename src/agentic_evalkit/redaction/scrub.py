@@ -18,6 +18,7 @@ cannot drift between call sites (ADR-0029).
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, cast
 
 from agentic_evalkit.models.execution import (
@@ -445,6 +446,51 @@ def _redact_sample(
     return sample.model_copy(update=updates)
 
 
+@dataclass(frozen=True, slots=True)
+class CompiledRedactionPolicy:
+    """Precompiled representation of a :class:`RedactionPolicy`.
+
+    Compiling regex patterns once per session (for example, once per
+    :class:`~agentic_evalkit.checkpoints.RunCheckpoint` session) avoids
+    recompiling every secret pattern on every sample while guaranteeing the
+    exact same matching semantics as :func:`apply_redaction`.
+    """
+
+    evidence_keys: frozenset[str]
+    patterns: tuple[re.Pattern[str], ...]
+
+    @classmethod
+    def from_policy(cls, policy: RedactionPolicy) -> CompiledRedactionPolicy:
+        return cls(
+            evidence_keys=frozenset(policy.evidence_keys),
+            patterns=tuple(re.compile(pattern) for pattern in policy.secret_patterns),
+        )
+
+
+def redact_sample(
+    sample: SampleResult,
+    policy: RedactionPolicy | CompiledRedactionPolicy,
+) -> SampleResult:
+    """Return a redacted copy of one :class:`SampleResult` without a run envelope.
+
+    Matches the per-sample behavior of :func:`apply_redaction` exactly,
+    accepting either a :class:`RedactionPolicy` or a precompiled
+    :class:`CompiledRedactionPolicy`.
+    """
+    compiled = (
+        policy
+        if isinstance(policy, CompiledRedactionPolicy)
+        else CompiledRedactionPolicy.from_policy(policy)
+    )
+    if not compiled.evidence_keys and not compiled.patterns:
+        return sample.model_copy(deep=True)
+    return _redact_sample(
+        sample,
+        evidence_keys=compiled.evidence_keys,
+        patterns=compiled.patterns,
+    )
+
+
 def redact_text(value: str, policy: RedactionPolicy) -> str:
     """Apply ``policy``'s secret patterns to one free-standing string.
 
@@ -489,24 +535,31 @@ def apply_redaction(run: EvalRunResult, policy: RedactionPolicy) -> EvalRunResul
     brand-new object built with ``model_copy``, even in the edge case where
     the policy doesn't actually redact anything.
     """
-    evidence_keys = frozenset(policy.evidence_keys)
-    patterns = tuple(re.compile(pattern) for pattern in policy.secret_patterns)
-    if not evidence_keys and not patterns:
+    compiled = CompiledRedactionPolicy.from_policy(policy)
+    if not compiled.evidence_keys and not compiled.patterns:
         return run.model_copy(deep=True)
     redacted_samples = tuple(
-        _redact_sample(sample, evidence_keys=evidence_keys, patterns=patterns)
+        _redact_sample(
+            sample,
+            evidence_keys=compiled.evidence_keys,
+            patterns=compiled.patterns,
+        )
         for sample in run.samples
     )
     return run.model_copy(
         update={
-            "manifest": _redact_manifest(run.manifest, patterns=patterns),
-            "resolved_dataset": _redact_resolved_dataset(run.resolved_dataset, patterns=patterns),
+            "manifest": _redact_manifest(run.manifest, patterns=compiled.patterns),
+            "resolved_dataset": _redact_resolved_dataset(
+                run.resolved_dataset, patterns=compiled.patterns
+            ),
             "samples": redacted_samples,
         }
     )
 
 
 __all__ = [
+    "CompiledRedactionPolicy",
     "apply_redaction",
+    "redact_sample",
     "redact_text",
 ]

@@ -6,17 +6,23 @@ without explicit opt-in: a target may already have performed a side effect.
 
 from __future__ import annotations
 
+import asyncio
+import concurrent.futures
+import contextlib
 import hashlib
 import json
+import queue
 import sqlite3
 import sys
+import threading
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, TypeVar
 from uuid import uuid4
 
 from agentic_evalkit.errors import DatasetIntegrityError, ManifestValidationError
-from agentic_evalkit.models import EvalRunResult, SampleResult
-from agentic_evalkit.redaction import DEFAULT_REDACTION_POLICY, apply_redaction
+from agentic_evalkit.models import SampleResult
+from agentic_evalkit.redaction import DEFAULT_REDACTION_POLICY
+from agentic_evalkit.redaction.scrub import CompiledRedactionPolicy, redact_sample
 
 if sys.platform == "win32":
     import msvcrt
@@ -24,11 +30,23 @@ else:
     import fcntl
 
 if TYPE_CHECKING:
+    from collections.abc import Callable, Iterator
     from pathlib import Path
     from types import TracebackType
     from typing import BinaryIO
 
     from agentic_evalkit.models import EvalRunManifest, EvalSample, ResolvedDataset
+
+_T = TypeVar("_T")
+_BUSY_TIMEOUT_MS = 5000
+
+_SCHEMA_SQL = (
+    "CREATE TABLE IF NOT EXISTS metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL);"
+    "CREATE TABLE IF NOT EXISTS attempts ("
+    "sample_id TEXT NOT NULL, attempt INTEGER NOT NULL, status TEXT NOT NULL,"
+    "payload TEXT, checksum TEXT, executions INTEGER NOT NULL DEFAULT 0,"
+    "PRIMARY KEY (sample_id, attempt));"
+)
 
 
 def digest(value: object) -> str:
@@ -70,6 +88,117 @@ class ProcessLock:
             self._file = None
 
 
+class _CursorResult:
+    """Materialized result of a SQLite query executed on the writer thread."""
+
+    def __init__(self, rows: list[tuple[Any, ...]], rowcount: int) -> None:
+        self._rows = rows
+        self._index = 0
+        self.rowcount = rowcount
+
+    def fetchone(self) -> tuple[Any, ...] | None:
+        if self._index >= len(self._rows):
+            return None
+        row = self._rows[self._index]
+        self._index += 1
+        return row
+
+    def fetchall(self) -> list[tuple[Any, ...]]:
+        remaining = self._rows[self._index :]
+        self._index = len(self._rows)
+        return remaining
+
+    def __iter__(self) -> Iterator[tuple[Any, ...]]:
+        return iter(self.fetchall())
+
+
+class _ConnectionProxy:
+    """Thread-safe proxy dispatching SQLite calls onto the checkpoint writer thread."""
+
+    def __init__(self, checkpoint: RunCheckpoint) -> None:
+        self._checkpoint = checkpoint
+
+    def execute(self, sql: str, parameters: Any = ()) -> _CursorResult:
+        def _run(conn: sqlite3.Connection) -> _CursorResult:
+            cursor = conn.execute(sql, parameters)
+            return _CursorResult(cursor.fetchall(), cursor.rowcount)
+
+        return self._checkpoint._call(_run)
+
+    def commit(self) -> None:
+        self._checkpoint._call(lambda conn: conn.commit())
+
+
+class _CheckpointWorker:
+    """Single-owner SQLite connection confined to a dedicated background thread."""
+
+    def __init__(self, path: Path) -> None:
+        self._path = path
+        self._queue: queue.Queue[
+            tuple[Callable[[sqlite3.Connection], Any], concurrent.futures.Future[Any]] | None
+        ] = queue.Queue()
+        self._thread = threading.Thread(
+            target=self._run,
+            name="agentic-evalkit-checkpoint-writer",
+            daemon=True,
+        )
+        self._open_future: concurrent.futures.Future[None] = concurrent.futures.Future()
+        self._closed = False
+        self._thread.start()
+        self._open_future.result()
+
+    def _run(self) -> None:
+        conn: sqlite3.Connection | None = None
+        try:
+            conn = sqlite3.connect(self._path)
+            conn.execute(f"PRAGMA busy_timeout={_BUSY_TIMEOUT_MS}")
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA synchronous=FULL")
+            conn.executescript(_SCHEMA_SQL)
+        except BaseException as exc:
+            if conn is not None:
+                conn.close()
+            self._open_future.set_exception(exc)
+            return
+        self._open_future.set_result(None)
+
+        try:
+            while True:
+                item = self._queue.get()
+                if item is None:
+                    break
+                fn, future = item
+                try:
+                    result = fn(conn)
+                except BaseException as exc:
+                    if not future.cancelled():
+                        with contextlib.suppress(concurrent.futures.InvalidStateError):
+                            future.set_exception(exc)
+                else:
+                    if not future.cancelled():
+                        with contextlib.suppress(concurrent.futures.InvalidStateError):
+                            future.set_result(result)
+        finally:
+            conn.close()
+
+    def submit(self, fn: Callable[[sqlite3.Connection], _T]) -> concurrent.futures.Future[_T]:
+        if self._closed:
+            raise RuntimeError("checkpoint must be opened as a context manager")
+        future: concurrent.futures.Future[_T] = concurrent.futures.Future()
+        self._queue.put((fn, future))
+        return future
+
+    def close(self) -> None:
+        if not self._closed:
+            self._closed = True
+            self._queue.put(None)
+        self._thread.join()
+
+    @property
+    def is_alive(self) -> bool:
+        return self._thread.is_alive()
+
+
 class RunCheckpoint:
     def __init__(
         self, directory: Path, *, resume: bool = False, retry_interrupted: bool = False
@@ -80,15 +209,32 @@ class RunCheckpoint:
         self.run_id = str(uuid4())
         self.started_at = datetime.now(UTC)
         self._lock = ProcessLock(directory / ".checkpoint.lock")
-        self._connection: sqlite3.Connection | None = None
-        self._manifest: EvalRunManifest | None = None
-        self._dataset: ResolvedDataset | None = None
+        self._worker: _CheckpointWorker | None = None
+        self._proxy: _ConnectionProxy | None = None
+        self._begun = False
+        self._redaction_policy = CompiledRedactionPolicy.from_policy(DEFAULT_REDACTION_POLICY)
 
     @property
-    def connection(self) -> sqlite3.Connection:
-        if self._connection is None:
+    def is_open(self) -> bool:
+        return self._worker is not None
+
+    @property
+    def connection(self) -> _ConnectionProxy:
+        if self._proxy is None or self._worker is None:
             raise RuntimeError("checkpoint must be opened as a context manager")
-        return self._connection
+        return self._proxy
+
+    def _submit(self, fn: Callable[[sqlite3.Connection], _T]) -> concurrent.futures.Future[_T]:
+        if self._worker is None:
+            raise RuntimeError("checkpoint must be opened as a context manager")
+        return self._worker.submit(fn)
+
+    def _call(self, fn: Callable[[sqlite3.Connection], _T]) -> _T:
+        return self._submit(fn).result()
+
+    async def _call_async(self, fn: Callable[[sqlite3.Connection], _T]) -> _T:
+        future = self._submit(fn)
+        return await asyncio.wrap_future(future, loop=asyncio.get_running_loop())
 
     def __enter__(self) -> RunCheckpoint:
         self._lock.__enter__()
@@ -101,28 +247,24 @@ class RunCheckpoint:
                 )
             if not exists and self.resume:
                 raise ManifestValidationError(message="cannot resume: checkpoint does not exist")
-            self._connection = sqlite3.connect(path)
-            self.connection.execute("PRAGMA synchronous=FULL")
-            self.connection.executescript(
-                "CREATE TABLE IF NOT EXISTS metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL);"
-                "CREATE TABLE IF NOT EXISTS attempts ("
-                "sample_id TEXT NOT NULL, attempt INTEGER NOT NULL, status TEXT NOT NULL,"
-                "payload TEXT, checksum TEXT, executions INTEGER NOT NULL DEFAULT 0,"
-                "PRIMARY KEY (sample_id, attempt));"
-            )
-            saved = dict(self.connection.execute("SELECT key, value FROM metadata"))
-            if exists:
-                self.run_id = saved["run_id"]
-                self.started_at = datetime.fromisoformat(saved["started_at"])
-            else:
-                with self.connection:
-                    self.connection.executemany(
+            self._worker = _CheckpointWorker(path)
+            self._proxy = _ConnectionProxy(self)
+
+            def _init_metadata(conn: sqlite3.Connection) -> tuple[str, datetime]:
+                saved = dict(conn.execute("SELECT key, value FROM metadata"))
+                if exists:
+                    return saved["run_id"], datetime.fromisoformat(saved["started_at"])
+                with conn:
+                    conn.executemany(
                         "INSERT INTO metadata VALUES (?, ?)",
                         (
                             ("run_id", self.run_id),
                             ("started_at", self.started_at.isoformat()),
                         ),
                     )
+                return self.run_id, self.started_at
+
+            self.run_id, self.started_at = self._call(_init_metadata)
             return self
         except BaseException:
             self.__exit__(None, None, None)
@@ -134,50 +276,65 @@ class RunCheckpoint:
         exc: BaseException | None,
         traceback: TracebackType | None,
     ) -> None:
-        if self._connection is not None:
-            self._connection.close()
-            self._connection = None
+        if self._worker is not None:
+            self._worker.close()
+            self._worker = None
+        self._proxy = None
+        self._begun = False
         self._lock.__exit__()
+
+    def _begin_op(
+        self,
+        manifest: EvalRunManifest,
+        dataset: ResolvedDataset,
+        samples: tuple[EvalSample, ...],
+    ) -> Callable[[sqlite3.Connection], None]:
+        def _run(conn: sqlite3.Connection) -> None:
+            identity = digest(
+                {
+                    "manifest": manifest.model_dump(mode="json"),
+                    "dataset": dataset.model_dump(mode="json"),
+                    "samples": [sample.model_dump(mode="json") for sample in samples],
+                }
+            )
+            saved = conn.execute("SELECT value FROM metadata WHERE key='identity'").fetchone()
+            if saved is not None and saved[0] != identity:
+                raise DatasetIntegrityError(
+                    message="checkpoint inputs or provenance changed; start a new run"
+                )
+            if len({sample.sample_id for sample in samples}) != len(samples):
+                raise ManifestValidationError(message="duplicate sample ids cannot be checkpointed")
+            inflight = conn.execute(
+                "SELECT COUNT(*) FROM attempts WHERE status='running'"
+            ).fetchone()[0]
+            if inflight and not self.retry_interrupted:
+                raise ManifestValidationError(
+                    message=(
+                        f"{inflight} interrupted attempt(s) may have performed side effects; "
+                        "resume with --retry-interrupted only after checking target isolation"
+                    )
+                )
+            with conn:
+                conn.execute("INSERT OR IGNORE INTO metadata VALUES ('identity', ?)", (identity,))
+                conn.execute("UPDATE attempts SET status='pending' WHERE status='running'")
+            self._begun = True
+
+        return _run
 
     def begin(
         self, manifest: EvalRunManifest, dataset: ResolvedDataset, samples: tuple[EvalSample, ...]
     ) -> None:
-        identity = digest(
-            {
-                "manifest": manifest.model_dump(mode="json"),
-                "dataset": dataset.model_dump(mode="json"),
-                "samples": [sample.model_dump(mode="json") for sample in samples],
-            }
-        )
-        saved = self.connection.execute(
-            "SELECT value FROM metadata WHERE key='identity'"
-        ).fetchone()
-        if saved is not None and saved[0] != identity:
-            raise DatasetIntegrityError(
-                message="checkpoint inputs or provenance changed; start a new run"
-            )
-        if len({sample.sample_id for sample in samples}) != len(samples):
-            raise ManifestValidationError(message="duplicate sample ids cannot be checkpointed")
-        inflight = self.connection.execute(
-            "SELECT COUNT(*) FROM attempts WHERE status='running'"
-        ).fetchone()[0]
-        if inflight and not self.retry_interrupted:
-            raise ManifestValidationError(
-                message=(
-                    f"{inflight} interrupted attempt(s) may have performed side effects; "
-                    "resume with --retry-interrupted only after checking target isolation"
-                )
-            )
-        with self.connection:
-            self.connection.execute(
-                "INSERT OR IGNORE INTO metadata VALUES ('identity', ?)", (identity,)
-            )
-            self.connection.execute("UPDATE attempts SET status='pending' WHERE status='running'")
-        self._manifest, self._dataset = manifest, dataset
+        self._call(self._begin_op(manifest, dataset, samples))
 
-    def completed(self) -> dict[tuple[str, int], SampleResult]:
+    async def begin_async(
+        self, manifest: EvalRunManifest, dataset: ResolvedDataset, samples: tuple[EvalSample, ...]
+    ) -> None:
+        await self._call_async(self._begin_op(manifest, dataset, samples))
+
+    @staticmethod
+    def _completed_op(conn: sqlite3.Connection) -> dict[tuple[str, int], SampleResult]:
         results: dict[tuple[str, int], SampleResult] = {}
-        rows = self.connection.execute(
+        rows = conn.execute(
             "SELECT sample_id, attempt, payload, checksum FROM attempts WHERE status='completed'"
         )
         for sample_id, attempt, payload, checksum in rows:
@@ -189,36 +346,62 @@ class RunCheckpoint:
             results[sample_id, attempt] = result
         return results
 
+    def completed(self) -> dict[tuple[str, int], SampleResult]:
+        return self._call(self._completed_op)
+
+    async def completed_async(self) -> dict[tuple[str, int], SampleResult]:
+        return await self._call_async(self._completed_op)
+
+    @staticmethod
+    def _start_op(sample_id: str, attempt: int) -> Callable[[sqlite3.Connection], None]:
+        def _run(conn: sqlite3.Connection) -> None:
+            with conn:
+                conn.execute(
+                    "INSERT INTO attempts(sample_id, attempt, status, executions) "
+                    "VALUES (?, ?, 'running', 1) "
+                    "ON CONFLICT(sample_id, attempt) DO UPDATE "
+                    "SET status='running', executions=executions+1 "
+                    "WHERE status != 'completed'",
+                    (sample_id, attempt),
+                )
+
+        return _run
+
     def start(self, sample_id: str, attempt: int) -> None:
-        with self.connection:
-            self.connection.execute(
-                "INSERT INTO attempts(sample_id, attempt, status, executions) "
-                "VALUES (?, ?, 'running', 1) "
-                "ON CONFLICT(sample_id, attempt) DO UPDATE "
-                "SET status='running', executions=executions+1 "
-                "WHERE status != 'completed'",
-                (sample_id, attempt),
-            )
+        self._call(self._start_op(sample_id, attempt))
+
+    async def start_async(self, sample_id: str, attempt: int) -> None:
+        await self._call_async(self._start_op(sample_id, attempt))
+
+    def _save_op(self, result: SampleResult) -> Callable[[sqlite3.Connection], None]:
+        policy = self._redaction_policy
+
+        def _run(conn: sqlite3.Connection) -> None:
+            if not self._begun:
+                raise RuntimeError("begin must precede save")
+            redacted = redact_sample(result, policy)
+            payload = redacted.model_dump_json()
+            with conn:
+                cursor = conn.execute(
+                    "UPDATE attempts SET status='completed', payload=?, checksum=? "
+                    "WHERE sample_id=? AND attempt=? AND status='running'",
+                    (payload, digest(payload), result.sample.sample_id, result.execution.attempt),
+                )
+                if cursor.rowcount != 1:
+                    raise DatasetIntegrityError(
+                        message="checkpoint attempt was not running or is already complete"
+                    )
+
+        return _run
 
     def save(self, result: SampleResult) -> None:
-        if self._manifest is None or self._dataset is None:
-            raise RuntimeError("begin must precede save")
-        envelope = EvalRunResult(
-            run_id=self.run_id,
-            manifest=self._manifest,
-            resolved_dataset=self._dataset,
-            samples=(result,),
-            started_at=self.started_at,
-        )
-        redacted = apply_redaction(envelope, DEFAULT_REDACTION_POLICY).samples[0]
-        payload = redacted.model_dump_json()
-        with self.connection:
-            cursor = self.connection.execute(
-                "UPDATE attempts SET status='completed', payload=?, checksum=? "
-                "WHERE sample_id=? AND attempt=? AND status='running'",
-                (payload, digest(payload), result.sample.sample_id, result.execution.attempt),
-            )
-            if cursor.rowcount != 1:
-                raise DatasetIntegrityError(
-                    message="checkpoint attempt was not running or is already complete"
-                )
+        self._call(self._save_op(result))
+
+    async def save_async(self, result: SampleResult) -> None:
+        await self._call_async(self._save_op(result))
+
+    def flush(self) -> None:
+        self._call(lambda _conn: None)
+
+    async def flush_async(self) -> None:
+        await self._call_async(lambda _conn: None)
