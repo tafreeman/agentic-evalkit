@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `McpTarget` can call MCP servers that support only revision 2026-07-28, which
+  has no `initialize` handshake. Other servers get the same messages as before
+  (ADR-0031).
+
 ### Changed
 
 - `agentic_evalkit.targets` loads each target on first use. Every CLI

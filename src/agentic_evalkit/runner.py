@@ -293,7 +293,7 @@ class EvalRunner:
             finished_at = self._clock()
             sink(RunCompleted(run_id=run_id, total_samples=summary.total, finished_at=finished_at))
         except BaseException as error:
-            if checkpoint is not None:
+            if checkpoint is not None and checkpoint.is_open:
                 with contextlib.suppress(Exception):
                     await checkpoint.flush()
             self._emit_run_failed(sink, run_id=run_id, error=error)

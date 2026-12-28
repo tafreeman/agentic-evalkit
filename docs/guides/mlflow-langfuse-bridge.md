@@ -35,13 +35,16 @@ from agentic_evalkit.graders.calibration import CalibrationArtifact
 judge = make_judge(
     name="faithfulness",
     instructions="Is the answer supported by the retrieved context?",
-    model="openai:/gpt-4o",
+    model="openai:/<your-judge-model>",
 )
 
 gated = calibration_gate(judge, calibration=my_calibration_artifact)
 
 mlflow.genai.evaluate(data=eval_dataset, scorers=[gated])
 ```
+
+Use the model and instructions that your calibration artifact was built with,
+because its evidence covers only that pair.
 
 The behavior of `gated` depends on the available calibration evidence:
 

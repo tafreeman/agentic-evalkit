@@ -48,6 +48,15 @@ if TYPE_CHECKING:
 
 DEFAULT_BATCH_SIZE = 32
 DEFAULT_FLUSH_INTERVAL_SECONDS = 0.2
+_BUSY_TIMEOUT_MS = 5000
+
+_SCHEMA_SQL = (
+    "CREATE TABLE IF NOT EXISTS metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL);"
+    "CREATE TABLE IF NOT EXISTS attempts ("
+    "sample_id TEXT NOT NULL, attempt INTEGER NOT NULL, status TEXT NOT NULL,"
+    "payload TEXT, checksum TEXT, executions INTEGER NOT NULL DEFAULT 0,"
+    "PRIMARY KEY (sample_id, attempt));"
+)
 
 
 def digest(value: object) -> str:
@@ -147,6 +156,10 @@ class RunCheckpoint:
         self._flush_error: BaseException | None = None
 
     @property
+    def is_open(self) -> bool:
+        return self._connection is not None
+
+    @property
     def connection(self) -> aiosqlite.Connection:
         if self._connection is None:
             raise RuntimeError("checkpoint must be opened as a context manager")
@@ -164,15 +177,10 @@ class RunCheckpoint:
             if not exists and self.resume:
                 raise ManifestValidationError(message="cannot resume: checkpoint does not exist")
             self._connection = await aiosqlite.connect(path)
+            await self.connection.execute(f"PRAGMA busy_timeout={_BUSY_TIMEOUT_MS}")
             await self.connection.execute("PRAGMA journal_mode=WAL")
             await self.connection.execute("PRAGMA synchronous=NORMAL")
-            await self.connection.executescript(
-                "CREATE TABLE IF NOT EXISTS metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL);"
-                "CREATE TABLE IF NOT EXISTS attempts ("
-                "sample_id TEXT NOT NULL, attempt INTEGER NOT NULL, status TEXT NOT NULL,"
-                "payload TEXT, checksum TEXT, executions INTEGER NOT NULL DEFAULT 0,"
-                "PRIMARY KEY (sample_id, attempt));"
-            )
+            await self.connection.executescript(_SCHEMA_SQL)
             cursor = await self.connection.execute("SELECT key, value FROM metadata")
             saved = {str(key): str(value) for key, value in await cursor.fetchall()}
             if exists:

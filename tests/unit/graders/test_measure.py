@@ -18,6 +18,7 @@ made to do it reliably.
 from __future__ import annotations
 
 import asyncio
+import time
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -35,7 +36,11 @@ from agentic_evalkit.graders.judge import (
     JudgeResponseStatus,
     prepare_candidate_output_text,
 )
-from agentic_evalkit.graders.measure import DEFAULT_PASS_SCORE_THRESHOLD, measure_calibration
+from agentic_evalkit.graders.measure import (
+    DEFAULT_CALIBRATION_CONCURRENCY,
+    DEFAULT_PASS_SCORE_THRESHOLD,
+    measure_calibration,
+)
 from agentic_evalkit.models import (
     CalibrationLabel,
     EvalSample,
@@ -555,3 +560,203 @@ async def test_a_measured_artifact_cannot_gate_a_different_judge() -> None:
     assert authority.level is AuthorityLevel.ADVISORY
     assert authority.reason is not None
     assert "does not match live judge fingerprint" in authority.reason
+
+
+# --- bounded concurrency ----------------------------------------------------
+
+
+@pytest.mark.parametrize("bad_concurrency", [0, -1, -10])
+async def test_measure_calibration_rejects_non_positive_concurrency(bad_concurrency: int) -> None:
+    with pytest.raises(ValueError, match="concurrency must be >= 1"):
+        await measure_calibration(
+            _StubJudge(),
+            _labeled_set(positives=1, negatives=0),
+            calibration_id="cal-bad-concurrency",
+            concurrency=bad_concurrency,
+        )
+
+
+async def test_measure_calibration_rejects_non_positive_concurrency_on_empty_samples() -> None:
+    with pytest.raises(ValueError, match="concurrency must be >= 1"):
+        await measure_calibration(
+            _StubJudge(),
+            (),
+            calibration_id="cal-empty-bad-concurrency",
+            concurrency=0,
+        )
+
+
+async def test_concurrency_caps_active_in_flight_judge_calls() -> None:
+    """In-flight calls must stay at or below ``concurrency`` while still overlapping."""
+    in_flight = 0
+    max_in_flight = 0
+    limit = 3
+
+    class _TrackingJudge:
+        fingerprint = _FINGERPRINT
+
+        async def judge(self, request: JudgeRequest) -> JudgeResponse:
+            nonlocal in_flight, max_in_flight
+            in_flight += 1
+            max_in_flight = max(max_in_flight, in_flight)
+            try:
+                await asyncio.sleep(0.01)
+                return _response(1.0)
+            finally:
+                in_flight -= 1
+
+    samples = _labeled_set(positives=12, negatives=0)
+    artifact = await measure_calibration(
+        _TrackingJudge(),
+        samples,
+        calibration_id="cal-bounded",
+        concurrency=limit,
+    )
+
+    assert artifact.true_positive == 12
+    assert 1 < max_in_flight <= limit
+
+
+async def test_out_of_order_completion_matches_sequential_counts() -> None:
+    """Finishing later samples before earlier ones must yield identical counts."""
+    samples = (
+        _labeled("tp-0", CalibrationLabel.GOOD),
+        _labeled("fn-0", CalibrationLabel.GOOD),
+        _labeled("tn-0", CalibrationLabel.BAD),
+        _labeled("fp-0", CalibrationLabel.BAD),
+        _labeled("abs-0", CalibrationLabel.GOOD),
+        _labeled("err-0", CalibrationLabel.BAD),
+        _labeled("tp-1", CalibrationLabel.GOOD),
+        _labeled("tn-1", CalibrationLabel.BAD),
+    )
+    delays = {sample.sample_id: 0.005 * (len(samples) - i) for i, sample in enumerate(samples)}
+    responses = {
+        "tp-0": _response(1.0),
+        "fn-0": _response(0.0),
+        "tn-0": _response(0.0),
+        "fp-0": _response(1.0),
+        "abs-0": _response(None, abstained=True),
+        "tp-1": _response(0.9),
+        "tn-1": _response(0.1),
+    }
+
+    class _OutOfOrderJudge:
+        fingerprint = _FINGERPRINT
+
+        async def judge(self, request: JudgeRequest) -> JudgeResponse:
+            await asyncio.sleep(delays[request.sample_id])
+            if request.sample_id == "err-0":
+                raise RuntimeError("transient error")
+            return responses[request.sample_id]
+
+    sequential = await measure_calibration(
+        _OutOfOrderJudge(), samples, calibration_id="cal-order", now=_NOW, concurrency=1
+    )
+    concurrent = await measure_calibration(
+        _OutOfOrderJudge(), samples, calibration_id="cal-order", now=_NOW, concurrency=4
+    )
+
+    assert concurrent == sequential
+    assert (concurrent.true_positive, concurrent.false_negative) == (2, 1)
+    assert (concurrent.true_negative, concurrent.false_positive) == (2, 1)
+    assert (concurrent.abstained_count, concurrent.error_count) == (1, 1)
+
+
+async def test_child_cancellation_cancels_unfinished_siblings_cleanly() -> None:
+    """When one judge call raises ``CancelledError``, sibling tasks are cancelled and awaited."""
+    sibling_started = asyncio.Event()
+    sibling_cancelled = False
+
+    class _SiblingCancellingJudge:
+        fingerprint = _FINGERPRINT
+
+        async def judge(self, request: JudgeRequest) -> JudgeResponse:
+            nonlocal sibling_cancelled
+            if request.sample_id == "pos-0":
+                sibling_started.set()
+                try:
+                    await asyncio.Future()
+                except asyncio.CancelledError:
+                    sibling_cancelled = True
+                    raise
+            await sibling_started.wait()
+            raise asyncio.CancelledError
+
+    with pytest.raises(asyncio.CancelledError):
+        await measure_calibration(
+            _SiblingCancellingJudge(),
+            _labeled_set(positives=3, negatives=0),
+            calibration_id="cal-cancel-sibling",
+            concurrency=3,
+        )
+
+    assert sibling_cancelled is True
+
+
+async def test_external_cancellation_cancels_in_flight_judge_tasks() -> None:
+    """Cancelling the outer measurement task cancels all in-flight judge calls."""
+    started = 0
+    cancelled = 0
+    all_started = asyncio.Event()
+
+    class _BlockingJudge:
+        fingerprint = _FINGERPRINT
+
+        async def judge(self, request: JudgeRequest) -> JudgeResponse:
+            nonlocal started, cancelled
+            started += 1
+            if started == 3:
+                all_started.set()
+            try:
+                await asyncio.Future()
+            except asyncio.CancelledError:
+                cancelled += 1
+                raise
+
+    task = asyncio.create_task(
+        measure_calibration(
+            _BlockingJudge(),
+            _labeled_set(positives=5, negatives=0),
+            calibration_id="cal-cancel-external",
+            concurrency=3,
+        )
+    )
+    await all_started.wait()
+    task.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert cancelled == 3
+
+
+async def test_concurrent_calibration_is_faster_than_sequential() -> None:
+    """Timing regression: ``concurrency=8`` must finish faster than ``concurrency=1``."""
+    delay_seconds = 0.02
+    samples = _labeled_set(positives=16, negatives=0)
+
+    class _DelayedJudge:
+        fingerprint = _FINGERPRINT
+
+        async def judge(self, request: JudgeRequest) -> JudgeResponse:
+            await asyncio.sleep(delay_seconds)
+            return _response(1.0)
+
+    start_seq = time.perf_counter()
+    seq_artifact = await measure_calibration(
+        _DelayedJudge(), samples, calibration_id="cal-seq", concurrency=1
+    )
+    seq_elapsed = time.perf_counter() - start_seq
+
+    start_conc = time.perf_counter()
+    conc_artifact = await measure_calibration(
+        _DelayedJudge(),
+        samples,
+        calibration_id="cal-conc",
+        concurrency=DEFAULT_CALIBRATION_CONCURRENCY,
+    )
+    conc_elapsed = time.perf_counter() - start_conc
+
+    assert seq_artifact.true_positive == len(samples)
+    assert conc_artifact.true_positive == len(samples)
+    assert conc_elapsed < seq_elapsed / 2

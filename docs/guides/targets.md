@@ -137,9 +137,9 @@ For a full worked example, see the [HTTP agent example](http-agent-example.md).
 
 `McpTarget` speaks MCP (the Model Context Protocol) as newline-delimited
 JSON-RPC 2.0 over a spawned server's standard input and output. Every
-`execute()` spawns a fresh server process, performs the
-`initialize` handshake, sends `notifications/initialized`, makes exactly one
-`tools/call`, and tears the process down. No server outlives a sample, so no
+`execute()` spawns a fresh server process, completes the `initialize`
+handshake if the server has one, makes exactly one `tools/call`, and tears the
+process down. No server outlives a sample, so no
 state leaks between samples and runs are reproducible and parallel-safe.
 
 ```python
@@ -163,16 +163,14 @@ Unknown input keys are rejected, not ignored.
 - **Server-initiated traffic.** Notifications are ignored, a `ping` gets an
   empty result, and any other server request gets a JSON-RPC method-not-found
   error, matching the empty capabilities the client advertised.
-- **Protocol version.** The client proposes revision 2025-11-25, the newest
-  revision that still uses the `initialize` handshake, and accepts whatever
-  revision string the server echoes. Revision 2026-07-28 removed the handshake
-  (each request carries its own version in `_meta`, and servers expose a
-  `server/discover` RPC), so naming it inside an `initialize` frame would
-  advertise a revision in which that frame does not exist. **A server that
-  implements only 2026-07-28 cannot be evaluated through this target.** The
-  attempt fails through the normal error taxonomy (a JSON-RPC error, or
-  `ServerExited`), not silently. Servers that support both eras work, because
-  they still answer `initialize`.
+- **Protocol version.** The client proposes revision 2025-11-25 in `initialize`
+  and accepts whatever revision the server answers with. A server that supports
+  only 2026-07-28 has no `initialize`, so when a server rejects it, the client
+  sends `server/discover`. If the server lists 2026-07-28, the client makes the
+  same tool call without a handshake. Otherwise the attempt reports the original
+  `initialize` error. `environment_metadata["protocol_version"]` records which
+  revision the run used
+  ([ADR-0031](../adr/0031-mcp-stateless-fallback.md)).
 
 Stdout and stderr bounds, the concurrent stderr drain, teardown, and the
 hashed fingerprint (argument and environment values are never recorded in the
