@@ -35,12 +35,13 @@ defined at module level in ``test_runner.py``.
 from __future__ import annotations
 
 import asyncio
+import threading
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 import pytest
 
-from agentic_evalkit.artifacts import ArtifactStore
+from agentic_evalkit.artifacts import ArtifactRef, ArtifactStore
 from agentic_evalkit.models import (
     DatasetRef,
     DatasetSelection,
@@ -367,3 +368,70 @@ async def test_cancelling_a_multi_attempt_run_leaves_no_task_running(
     await asyncio.sleep(0)
     assert started == finished + cancelled_observed
     assert finished == 0  # the 10s sleep never completes before cancellation
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_oversized_artifact_spill_does_not_block_sibling_coroutines(
+    tmp_path: Path,
+) -> None:
+    """While one sample's oversized output is blocked inside ``ArtifactStore.put_bytes``
+    on a worker thread, sibling coroutines in ``EvalRunner._execute_all`` must
+    continue making progress on the event loop without stalling.
+    """
+    spill_entered = threading.Event()
+    release_spill = threading.Event()
+    sibling_progressed_during_spill = False
+
+    class _SlowSpillStore(ArtifactStore):
+        def put_bytes(self, data: bytes, *, media_type: str, redacted: bool = False) -> ArtifactRef:
+            spill_entered.set()
+            assert release_spill.wait(timeout=5.0), (
+                "sibling coroutine never made progress while spill was in flight"
+            )
+            return super().put_bytes(data, media_type=media_type, redacted=redacted)
+
+    class _MixedSizeTarget:
+        async def execute(
+            self, sample: EvalSample, *, attempt: int, timeout_seconds: float | None
+        ) -> NormalizedExecutionResult:
+            nonlocal sibling_progressed_during_spill
+            if sample.sample_id == "identity:0":
+                output = {"answer": sample.reference, "blob": "x" * 16_384}
+            else:
+                # Wait until sample 0 has entered synchronous put_bytes on its
+                # worker thread. If put_bytes blocked the event loop, this loop
+                # would never run and release_spill would time out.
+                loop = asyncio.get_running_loop()
+                deadline = loop.time() + 5.0
+                while not spill_entered.is_set():
+                    assert loop.time() < deadline, "spill never started"
+                    await asyncio.sleep(0.005)
+                sibling_progressed_during_spill = True
+                release_spill.set()
+                output = {"answer": sample.reference}
+            now = datetime.now(UTC)
+            return NormalizedExecutionResult(
+                sample_id=sample.sample_id,
+                attempt=attempt,
+                output=output,
+                status=ExecutionStatus.COMPLETED,
+                started_at=now,
+                finished_at=now,
+            )
+
+    runner = EvalRunner(
+        catalog=_DeterminismCatalog(_determinism_records(2)),
+        adapters={"identity@1": _DeterminismAdapter()},
+        targets={"fake": _MixedSizeTarget()},
+        graders={"exact@1": _DeterminismGrader()},
+        artifact_store=_SlowSpillStore(tmp_path / "artifacts"),
+    )
+
+    result = await runner.run(_determinism_manifest(concurrency=2, attempts=1))
+
+    assert sibling_progressed_during_spill is True
+    assert len(result.samples) == 2
+    assert result.samples[0].execution.output is None
+    assert "output_ref" in result.samples[0].execution.artifacts
+    assert result.samples[1].execution.output == {"answer": "x"}

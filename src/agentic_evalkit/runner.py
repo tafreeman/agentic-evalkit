@@ -71,7 +71,7 @@ from agentic_evalkit.models import (
 from agentic_evalkit.redaction import DEFAULT_REDACTION_POLICY, RedactionPolicy, redact_text
 
 if TYPE_CHECKING:
-    from agentic_evalkit.artifacts import ArtifactStore
+    from agentic_evalkit.artifacts import ArtifactRef, ArtifactStore
     from agentic_evalkit.checkpoints import RunCheckpoint
     from agentic_evalkit.ports.graders import Grader
     from agentic_evalkit.ports.targets import ExecutionTarget
@@ -564,7 +564,7 @@ class EvalRunner:
         # above: an artifact store that refuses or fails to write the bytes
         # degrades this one sample's stored output instead of tearing down
         # the run around it.
-        execution = self._spill_isolated(execution)
+        execution = await self._spill_isolated_async(execution)
         sink(
             SampleCompleted(
                 run_id=run_id,
@@ -742,6 +742,20 @@ class EvalRunner:
         except Exception as error:
             return self._spill_failure_result(execution=execution, error=error)
 
+    async def _spill_isolated_async(
+        self, execution: NormalizedExecutionResult
+    ) -> NormalizedExecutionResult:
+        """Async counterpart to ``_spill_isolated`` that offloads disk I/O off the event loop.
+
+        Shares the exact fault-isolation and degradation semantics of
+        ``_spill_isolated``. Only ``Exception`` is caught so
+        ``asyncio.CancelledError`` still propagates and cancels the run.
+        """
+        try:
+            return await self._spill_large_output_async(execution)
+        except Exception as error:
+            return self._spill_failure_result(execution=execution, error=error)
+
     def _spill_failure_message(self, error: Exception) -> str:
         """Describe ``error`` for the record, without ever raising while doing so.
 
@@ -871,66 +885,29 @@ class EvalRunner:
         except Exception:
             return False
 
-    def _spill_large_output(
+    def _prepare_spill_payload(
         self, execution: NormalizedExecutionResult
-    ) -> NormalizedExecutionResult:
-        """Move an oversized output to the artifact store, replacing it with a reference.
+    ) -> tuple[bytes, bool] | None:
+        """Redact and threshold-check ``execution.output`` before touching the artifact store.
 
-        (Requirement 8.)
-
-        This only runs after grading has already happened (see
-        ``_execute_and_grade``, ADR-0017) -- so the fact that an output got
-        moved out to storage for being too big can never accidentally
-        affect what the grader saw. This method's only job is deciding
-        what gets saved to disk, not what gets graded.
-
-        Inside a real run this is always reached through
-        ``_spill_isolated``, never called directly, so the artifact store is
-        free to raise here: a store that refuses or fails to write the bytes
-        degrades that one sample (``output=None`` plus an
-        ``output_spill_error`` record) instead of aborting the run around
-        it.
-
-        Rather than modifying the ``execution`` object that was passed in,
-        this builds a brand new ``NormalizedExecutionResult`` via
-        ``model_copy`` (the class is immutable/frozen, so its fields can't
-        be changed in place). If the output is small enough to stay
-        inline, it's returned completely unchanged.
-
-        This is the only place in the whole runner that applies
-        ``self._redaction_policy``'s ``secret_patterns`` (the patterns used
-        to detect and blank out things that look like secrets). It does
-        that redaction on the serialized output text *before* checking its
-        size -- so if something does get spilled to disk, it's guaranteed
-        to never contain a raw, unredacted credential, honoring the
-        promise (made in the events module's docstring) that nothing in
-        this pipeline writes out an unredacted output anywhere.
-
-        Outputs that are small enough to stay inline are deliberately left
-        alone here, redaction and all -- they're still part of the
-        in-memory ``EvalRunResult``, and get redacted exactly once, later,
-        at the point a report is actually generated, by
-        :func:`agentic_evalkit.redaction.apply_redaction` (design
-        §12). Redacting them here too, in addition to that later step,
-        would be pointless duplicate work. But skipping redaction here
-        entirely (and only ever doing it at the report stage) would mean
-        the in-memory result -- and anything else that reads it besides a
-        rendered report -- would still be holding the raw, unredacted
-        secret. So the rule this method follows is: redact only the
-        specific bytes that are actually about to leave memory and be
-        written to disk as a stored artifact.
+        Returns ``(encoded_bytes, was_redacted)`` when the redacted UTF-8 payload
+        exceeds ``_LARGE_OUTPUT_THRESHOLD_BYTES``, or ``None`` when the output is
+        absent or small enough to stay inline.
         """
         if execution.output is None:
-            return execution
+            return None
         original = str(execution.output)
         candidate = redact_text(original, self._redaction_policy)
         encoded = candidate.encode("utf-8")
         if len(encoded) <= _LARGE_OUTPUT_THRESHOLD_BYTES:
-            return execution
-        was_redacted: bool = candidate != original
-        ref = self._artifact_store.put_bytes(
-            encoded, media_type="application/json", redacted=was_redacted
-        )
+            return None
+        return encoded, candidate != original
+
+    @staticmethod
+    def _apply_spilled_ref(
+        execution: NormalizedExecutionResult, ref: ArtifactRef
+    ) -> NormalizedExecutionResult:
+        """Return a copy of ``execution`` pointing at ``ref`` with stale spill errors cleared."""
         # A successful spill clears any spill-failure record already sitting
         # in ``artifacts`` that carries the runner's taxonomy code. The two
         # keys describe the same boundary's outcome and cannot both be true:
@@ -963,6 +940,81 @@ class EvalRunner:
                 "artifacts": {**artifacts, OUTPUT_REF_KEY: ref.digest},
             }
         )
+
+    def _spill_large_output(
+        self, execution: NormalizedExecutionResult
+    ) -> NormalizedExecutionResult:
+        """Move an oversized output to the artifact store, replacing it with a reference.
+
+        (Requirement 8.)
+
+        This only runs after grading has already happened (see
+        ``_execute_and_grade``, ADR-0017) -- so the fact that an output got
+        moved out to storage for being too big can never accidentally
+        affect what the grader saw. This method's only job is deciding
+        what gets saved to disk, not what gets graded.
+
+        Inside a real run this is always reached through
+        ``_spill_isolated`` (or ``_spill_isolated_async``), never called
+        directly, so the artifact store is free to raise here: a store that
+        refuses or fails to write the bytes degrades that one sample
+        (``output=None`` plus an ``output_spill_error`` record) instead of
+        aborting the run around it.
+
+        Rather than modifying the ``execution`` object that was passed in,
+        this builds a brand new ``NormalizedExecutionResult`` via
+        ``model_copy`` (the class is immutable/frozen, so its fields can't
+        be changed in place). If the output is small enough to stay
+        inline, it's returned completely unchanged.
+
+        This is the only place in the whole runner that applies
+        ``self._redaction_policy``'s ``secret_patterns`` (the patterns used
+        to detect and blank out things that look like secrets). It does
+        that redaction on the serialized output text *before* checking its
+        size -- so if something does get spilled to disk, it's guaranteed
+        to never contain a raw, unredacted credential, honoring the
+        promise (made in the events module's docstring) that nothing in
+        this pipeline writes out an unredacted output anywhere.
+
+        Outputs that are small enough to stay inline are deliberately left
+        alone here, redaction and all -- they're still part of the
+        in-memory ``EvalRunResult``, and get redacted exactly once, later,
+        at the point a report is actually generated, by
+        :func:`agentic_evalkit.redaction.apply_redaction` (design
+        §12). Redacting them here too, in addition to that later step,
+        would be pointless duplicate work. But skipping redaction here
+        entirely (and only ever doing it at the report stage) would mean
+        the in-memory result -- and anything else that reads it besides a
+        rendered report -- would still be holding the raw, unredacted
+        secret. So the rule this method follows is: redact only the
+        specific bytes that are actually about to leave memory and be
+        written to disk as a stored artifact.
+        """
+        prepared = self._prepare_spill_payload(execution)
+        if prepared is None:
+            return execution
+        encoded, was_redacted = prepared
+        ref = self._artifact_store.put_bytes(
+            encoded, media_type="application/json", redacted=was_redacted
+        )
+        return self._apply_spilled_ref(execution, ref)
+
+    async def _spill_large_output_async(
+        self, execution: NormalizedExecutionResult
+    ) -> NormalizedExecutionResult:
+        """Async counterpart to ``_spill_large_output`` using ``put_bytes_async``.
+
+        Small outputs (at or below ``_LARGE_OUTPUT_THRESHOLD_BYTES``) return
+        immediately on the fast path without scheduling a thread-pool hop.
+        """
+        prepared = self._prepare_spill_payload(execution)
+        if prepared is None:
+            return execution
+        encoded, was_redacted = prepared
+        ref = await self._artifact_store.put_bytes_async(
+            encoded, media_type="application/json", redacted=was_redacted
+        )
+        return self._apply_spilled_ref(execution, ref)
 
 
 def _summarize(sample_results: list[SampleResult]) -> RunSummary:

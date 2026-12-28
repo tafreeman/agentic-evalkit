@@ -17,6 +17,7 @@ cannot drift between call sites (ADR-0029).
 
 from __future__ import annotations
 
+import functools
 import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, cast
@@ -51,6 +52,17 @@ _REDACTED = "[REDACTED]"
 #: ``artifacts`` is target-controlled, so anything else found under that key
 #: is free-form text that must be swept like the rest of the dict.
 _OUTPUT_REF_DIGEST_RE = re.compile(r"sha256:[0-9a-f]{64}\Z")
+
+
+@functools.lru_cache(maxsize=128)
+def _compile_secret_patterns(patterns: tuple[str, ...]) -> tuple[re.Pattern[str], ...]:
+    """Compile a tuple of secret regexes with bounded caching.
+
+    ``functools.lru_cache`` never caches raised exceptions, so a malformed
+    pattern continues to raise ``re.error`` on every call rather than being
+    silently memoized.
+    """
+    return tuple(re.compile(pattern) for pattern in patterns)
 
 
 def _redact_string(value: str, patterns: tuple[re.Pattern[str], ...]) -> str:
@@ -463,7 +475,7 @@ class CompiledRedactionPolicy:
     def from_policy(cls, policy: RedactionPolicy) -> CompiledRedactionPolicy:
         return cls(
             evidence_keys=frozenset(policy.evidence_keys),
-            patterns=tuple(re.compile(pattern) for pattern in policy.secret_patterns),
+            patterns=_compile_secret_patterns(policy.secret_patterns),
         )
 
 
@@ -491,7 +503,7 @@ def redact_sample(
     )
 
 
-def redact_text(value: str, policy: RedactionPolicy) -> str:
+def redact_text(value: str, policy: RedactionPolicy | CompiledRedactionPolicy) -> str:
     """Apply ``policy``'s secret patterns to one free-standing string.
 
     :func:`apply_redaction` is the right entry point whenever there is a
@@ -503,14 +515,22 @@ def redact_text(value: str, policy: RedactionPolicy) -> str:
     host-platform feedback object, for example, which is synthesized from a
     grade's evidence rather than copied out of a run.
 
-    ``policy.evidence_keys`` is not consulted, because a bare string has no
-    keys to drop; only ``secret_patterns`` applies. Passing a policy with no
-    patterns returns ``value`` unchanged, which is the same opt-out
-    :class:`RedactionPolicy` gives everywhere else.
+    Accepts either a :class:`RedactionPolicy` or a precompiled
+    :class:`CompiledRedactionPolicy`. ``policy.evidence_keys`` is not
+    consulted, because a bare string has no keys to drop; only
+    ``secret_patterns`` applies. Passing a policy with no patterns returns
+    ``value`` unchanged, which is the same opt-out :class:`RedactionPolicy`
+    gives everywhere else.
     """
-    if not policy.secret_patterns:
+    if isinstance(policy, CompiledRedactionPolicy):
+        patterns = policy.patterns
+    else:
+        if not policy.secret_patterns:
+            return value
+        patterns = _compile_secret_patterns(policy.secret_patterns)
+    if not patterns:
         return value
-    return _redact_string(value, tuple(re.compile(p) for p in policy.secret_patterns))
+    return _redact_string(value, patterns)
 
 
 def apply_redaction(run: EvalRunResult, policy: RedactionPolicy) -> EvalRunResult:

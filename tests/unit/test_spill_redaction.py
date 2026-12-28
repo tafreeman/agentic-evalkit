@@ -34,8 +34,10 @@ from typing import TYPE_CHECKING, Any, cast
 import pytest
 
 from agentic_evalkit.artifacts import ArtifactRef, ArtifactStore
+from agentic_evalkit.graders.judge import prepare_candidate_output_text
 from agentic_evalkit.models import ExecutionStatus, NormalizedExecutionResult
-from agentic_evalkit.redaction import DEFAULT_REDACTION_POLICY, RedactionPolicy
+from agentic_evalkit.redaction import DEFAULT_REDACTION_POLICY, RedactionPolicy, redact_text
+from agentic_evalkit.redaction.scrub import CompiledRedactionPolicy, _compile_secret_patterns
 from agentic_evalkit.runner import _LARGE_OUTPUT_THRESHOLD_BYTES, EvalRunner
 
 if TYPE_CHECKING:
@@ -658,3 +660,114 @@ def test_empty_redaction_policy_disables_spill_redaction(tmp_path: Path) -> None
     stored = _only_payload_text(root)
     assert _SECRET in stored
     assert "[REDACTED]" not in stored
+
+
+def test_redact_text_caches_compiled_patterns_across_1000_calls_and_judge_prep(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Calling ``redact_text`` and ``prepare_candidate_output_text`` 1000 times
+    with ``DEFAULT_REDACTION_POLICY`` must compile its 4 regex patterns once,
+    not once per call.
+    """
+    _compile_secret_patterns.cache_clear()
+    real_compile = re.compile
+    compile_calls = 0
+
+    def _counting_compile(pattern: str, flags: int = 0) -> re.Pattern[str]:
+        nonlocal compile_calls
+        compile_calls += 1
+        return real_compile(pattern, flags)
+
+    monkeypatch.setattr(re, "compile", _counting_compile)
+    try:
+        for _ in range(1000):
+            scrubbed = redact_text(f"token={_SK_SECRET}", DEFAULT_REDACTION_POLICY)
+            assert _SK_SECRET not in scrubbed
+            assert "[REDACTED]" in scrubbed
+            judged = prepare_candidate_output_text(
+                f"token={_HF_SECRET}",
+                redaction_policy=DEFAULT_REDACTION_POLICY,
+                max_candidate_output_chars=128,
+            )
+            assert _HF_SECRET not in judged
+            assert "[REDACTED]" in judged
+    finally:
+        _compile_secret_patterns.cache_clear()
+
+    assert compile_calls == len(DEFAULT_REDACTION_POLICY.secret_patterns)
+
+
+def test_redact_text_accepts_compiled_redaction_policy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``redact_text`` accepts a precompiled ``CompiledRedactionPolicy`` without
+    recompiling patterns, and returns the input unchanged when patterns are empty.
+    """
+    compiled = CompiledRedactionPolicy.from_policy(DEFAULT_REDACTION_POLICY)
+    empty_compiled = CompiledRedactionPolicy.from_policy(RedactionPolicy())
+
+    def _forbid_compile(*_args: object, **_kwargs: object) -> object:
+        raise AssertionError("re.compile must not be called for CompiledRedactionPolicy")
+
+    monkeypatch.setattr(re, "compile", _forbid_compile)
+
+    assert redact_text(f"token={_SK_SECRET}", compiled) == "token=[REDACTED]"
+    assert redact_text(f"token={_SK_SECRET}", empty_compiled) == f"token={_SK_SECRET}"
+
+
+async def test_spill_large_output_async_small_output_skips_thread_pool_hop(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Small outputs (<= 8192 bytes) stay on the fast path without calling
+    ``ArtifactStore.put_bytes_async`` or scheduling ``asyncio.to_thread``.
+    """
+    store = ArtifactStore(tmp_path / "artifacts")
+    runner = _default_runner(store)
+    small = _execution_with_output({"answer": "42"})
+
+    async def _forbid_to_thread(*_args: object, **_kwargs: object) -> object:
+        raise AssertionError("asyncio.to_thread must not be called for small outputs")
+
+    async def _forbid_put_bytes_async(*_args: object, **_kwargs: object) -> ArtifactRef:
+        raise AssertionError("put_bytes_async must not be called for small outputs")
+
+    monkeypatch.setattr(asyncio, "to_thread", _forbid_to_thread)
+    monkeypatch.setattr(store, "put_bytes_async", _forbid_put_bytes_async)
+
+    result = await runner._spill_large_output_async(small)
+    assert result is small
+
+
+async def test_spill_isolated_async_isolates_store_and_malformed_pattern_and_propagates_cancel(
+    tmp_path: Path,
+) -> None:
+    """``_spill_isolated_async`` preserves subclass ``put_bytes`` overrides,
+    repeated malformed-pattern ``re.error`` isolation, and ``CancelledError``
+    propagation.
+    """
+    failing_store = _FailingStore(tmp_path / "failing", error_factory=lambda: OSError("disk full"))
+    degraded = await _default_runner(failing_store)._spill_isolated_async(_oversized_execution())
+    assert degraded.output is None
+    assert degraded.error is not None
+    assert degraded.error["type"] == "OSError"
+    assert degraded.error["code"] == "output_spill_failed"
+
+    bad_policy_runner = EvalRunner(
+        catalog=cast("Any", None),
+        adapters={},
+        targets={},
+        graders={},
+        artifact_store=ArtifactStore(tmp_path / "bad_policy"),
+        redaction_policy=RedactionPolicy(secret_patterns=("(",)),
+    )
+    for _ in range(2):
+        bad_degraded = await bad_policy_runner._spill_isolated_async(_oversized_execution())
+        assert bad_degraded.output is None
+        assert bad_degraded.error is not None
+        assert bad_degraded.error["code"] == "output_spill_failed"
+        assert bad_degraded.error["type"] == re.error.__name__
+
+    cancel_store = _FailingStore(tmp_path / "cancel", error_factory=asyncio.CancelledError)
+    with pytest.raises(asyncio.CancelledError):
+        await _default_runner(cancel_store)._spill_isolated_async(_oversized_execution())
