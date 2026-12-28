@@ -15,6 +15,7 @@ from agentic_evalkit.reporters import (
     HtmlReporter,
     JsonlReporter,
     JsonReporter,
+    JunitReporter,
     MarkdownReporter,
     RedactionPolicy,
     apply_redaction,
@@ -77,4 +78,16 @@ def test_html_reporter_never_writes_redacted_evidence_key(
 
     html_path = HtmlReporter().write(redacted_run, tmp_path / "run.html", generated_at="fixed")
     content = html_path.read_text(encoding="utf-8")
+    assert "sk-super-secret" not in content
+
+
+def test_junit_reporter_never_writes_redacted_evidence_key(
+    tmp_path: Path, pass_error_timeout_and_provenance_run: EvalRunResult
+) -> None:
+    run = _leaking_run(pass_error_timeout_and_provenance_run)
+    policy = RedactionPolicy(evidence_keys=("api_key",))
+    redacted_run = apply_redaction(run, policy)
+
+    junit_path = JunitReporter().write(redacted_run, tmp_path / "run.xml", generated_at="fixed")
+    content = junit_path.read_text(encoding="utf-8")
     assert "sk-super-secret" not in content

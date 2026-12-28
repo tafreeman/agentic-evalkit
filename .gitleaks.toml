@@ -17,4 +17,9 @@ regexes = [
   # clean; this entry exists only because the full-history scan still sees the
   # commit that first planted it whole. It is not a real key.
   '''^AKIAABCDEFGHIJKLMNOP$''',
+  # tests/unit/reporters/test_junit_reporter.py: OpenAI-shaped redaction
+  # fixture. The source now builds it from two literals so the working tree is
+  # clean; this entry exists only because the full-history scan still sees the
+  # commit that first planted it whole. It is not a real key.
+  '''^sk-proj-1234567890abcdefghijklmnop$''',
 ]

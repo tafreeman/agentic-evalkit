@@ -36,12 +36,20 @@ from it, never the other way around.
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
 from typing import Annotated
 
 import typer
 
-from agentic_evalkit.cli.app import app, console, print_output, run_cli_command, safe_text
+from agentic_evalkit.cli.app import (
+    ExitCode,
+    app,
+    console,
+    print_output,
+    run_cli_command,
+    safe_text,
+)
 from agentic_evalkit.errors import ManifestValidationError
 from agentic_evalkit.models import EvalRunResult
 from agentic_evalkit.redaction import DEFAULT_REDACTION_POLICY, apply_redaction
@@ -154,6 +162,9 @@ def load_run_result(path: str | Path) -> EvalRunResult:
 # --- compare ----------------------------------------------------------------
 
 
+_GATE_MODES = ("ci", "point")
+
+
 def _validate_bootstrap_samples(value: int) -> None:
     if not (100 <= value <= 10_000):
         raise ManifestValidationError(
@@ -162,6 +173,35 @@ def _validate_bootstrap_samples(value: int) -> None:
                 "errors": ({"path": "bootstrap_samples", "message": "must be in [100, 10000]"},)
             },
         )
+
+
+def _validate_regression_gate(*, max_regression: float | None, gate_mode: str) -> None:
+    if gate_mode not in _GATE_MODES:
+        raise ManifestValidationError(
+            message=f"--gate-mode must be one of {list(_GATE_MODES)}, got {gate_mode!r}",
+            context={"errors": ({"path": "gate_mode", "message": f"invalid mode {gate_mode!r}"},)},
+        )
+    if max_regression is not None and (
+        math.isnan(max_regression) or math.isinf(max_regression) or max_regression < 0.0
+    ):
+        raise ManifestValidationError(
+            message=f"--max-regression must be a finite float >= 0.0, got {max_regression}",
+            context={
+                "errors": ({"path": "max_regression", "message": "must be a finite float >= 0.0"},)
+            },
+        )
+
+
+def _evaluate_regression_gate(
+    comparison: ComparisonResult, *, max_regression: float, gate_mode: str
+) -> tuple[bool, float]:
+    """Evaluate a regression gate against ``comparison``.
+
+    Returns ``(passed, observed)`` where ``observed`` is ``upper_percentile``
+    in ``"ci"`` mode and ``estimate`` in ``"point"`` mode.
+    """
+    observed = comparison.upper_percentile if gate_mode == "ci" else comparison.estimate
+    return (observed >= -max_regression, observed)
 
 
 @app.command()
@@ -199,6 +239,26 @@ def compare(
             ),
         ),
     ] = False,
+    max_regression: Annotated[
+        float | None,
+        typer.Option(
+            "--max-regression",
+            help=(
+                "Opt-in regression gate: maximum allowed pass-rate drop (non-negative float). "
+                "Exits with code 6 when breached."
+            ),
+        ),
+    ] = None,
+    gate_mode: Annotated[
+        str,
+        typer.Option(
+            "--gate-mode",
+            help=(
+                "Regression gate mode: 'ci' fails when upper_percentile < -max-regression "
+                "(default); 'point' fails when estimate < -max-regression."
+            ),
+        ),
+    ] = "ci",
     format_: Annotated[
         str, typer.Option("--format", help="Output format: table or json.")
     ] = "table",
@@ -221,6 +281,7 @@ def compare(
 
     def _action() -> ComparisonResult:
         _validate_bootstrap_samples(bootstrap_samples)
+        _validate_regression_gate(max_regression=max_regression, gate_mode=gate_mode)
         left_run = load_run_result(left)
         right_run = load_run_result(right)
         return compare_runs(
@@ -232,9 +293,28 @@ def compare(
         )
 
     comparison = run_cli_command(_action, debug=debug)
+    gate_passed = True
+    observed_metric: float | None = None
+    if max_regression is not None:
+        gate_passed, observed_metric = _evaluate_regression_gate(
+            comparison, max_regression=max_regression, gate_mode=gate_mode
+        )
+
     if format_ == "json":
-        print_output(comparison.model_dump(mode="json"), format_=format_)
+        payload = comparison.model_dump(mode="json")
+        if max_regression is not None and observed_metric is not None:
+            payload["gate"] = {
+                "passed": gate_passed,
+                "mode": gate_mode,
+                "max_regression": max_regression,
+                "threshold": -max_regression,
+                "observed": observed_metric,
+            }
+        print_output(payload, format_=format_)
+        if not gate_passed:
+            raise typer.Exit(code=int(ExitCode.QUALITY_GATE_FAILED))
         return
+
     waived_segment = (
         f" waived={','.join(comparison.waived_provenance_fields)}"
         if comparison.waived_provenance_fields
@@ -261,6 +341,18 @@ def compare(
             ),
             soft_wrap=True,
         )
+    if max_regression is not None and observed_metric is not None:
+        status_label = "PASS" if gate_passed else "FAIL"
+        metric_label = "upper_percentile" if gate_mode == "ci" else "estimate"
+        console.print(
+            safe_text(
+                f"gate: {status_label} (mode={gate_mode} {metric_label}={observed_metric:.4f} "
+                f"threshold>={-max_regression:.4f} max_regression={max_regression:.4f})"
+            ),
+            soft_wrap=True,
+        )
+        if not gate_passed:
+            raise typer.Exit(code=int(ExitCode.QUALITY_GATE_FAILED))
 
 
 # --- report -----------------------------------------------------------------
@@ -292,7 +384,7 @@ def report(
         ),
     ],
     format_: Annotated[
-        str, typer.Option("--format", help="Output format: jsonl, markdown, or html.")
+        str, typer.Option("--format", help="Output format: jsonl, markdown, html, or junit.")
     ] = "markdown",
     output: Annotated[
         Path | None, typer.Option("--output", help="Where to write the regenerated report.")
@@ -339,4 +431,4 @@ def report(
 
 
 #: Default output suffix per format when ``--output`` is omitted.
-_SUFFIXES = {"jsonl": ".jsonl", "markdown": ".md", "html": ".html"}
+_SUFFIXES = {"jsonl": ".jsonl", "markdown": ".md", "html": ".html", "junit": ".xml"}

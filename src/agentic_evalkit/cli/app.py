@@ -14,7 +14,8 @@ Every subcommand in this CLI depends on this module for three things:
    in each situation: 0 success, 2 invalid input/manifest, 3 a required
    capability is missing, 4 a provider or dataset could not be resolved or
    reached (including "dataset not found"), 5 the evaluation ran but hit an
-   infrastructure problem along the way, 130 the user cancelled it.
+   infrastructure problem along the way, 6 an opt-in quality or regression
+   gate failed, 130 the user cancelled it.
 3. :func:`run_cli_command`, the single choke point that every command's
    logic is run through, so errors get handled the same way everywhere
    instead of separately in each command. It only catches
@@ -104,6 +105,7 @@ class ExitCode(IntEnum):
     MISSING_CAPABILITY = 3
     PROVIDER_ERROR = 4
     INFRASTRUCTURE_ERROR = 5
+    QUALITY_GATE_FAILED = 6
     CANCELLED = 130
 
 
