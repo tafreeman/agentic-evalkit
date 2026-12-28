@@ -24,6 +24,7 @@ the disk with one single artifact.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import os
 import tempfile
@@ -119,6 +120,19 @@ class ArtifactStore:
                 metadata.model_dump_json().encode("utf-8"),
             )
         return ArtifactRef(digest=digest, media_type=media_type, byte_count=len(data))
+
+    async def put_bytes_async(
+        self, data: bytes, *, media_type: str, redacted: bool = False
+    ) -> ArtifactRef:
+        """Save ``data`` to the store asynchronously on a worker thread.
+
+        Delegates directly to :meth:`put_bytes` via :func:`asyncio.to_thread`
+        so blocking ``os.fsync`` disk flushes do not stall the event loop and
+        subclasses overriding :meth:`put_bytes` work transparently.
+        """
+        return await asyncio.to_thread(
+            self.put_bytes, data, media_type=media_type, redacted=redacted
+        )
 
     def read(self, ref: ArtifactRef) -> bytes:
         """Return the stored bytes for ``ref``."""

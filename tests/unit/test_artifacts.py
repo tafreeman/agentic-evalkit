@@ -9,11 +9,13 @@ how content gets hashed had changed, which is exactly what this test exists
 to catch.
 """
 
+import os
+import threading
 from pathlib import Path
 
 import pytest
 
-from agentic_evalkit.artifacts import ArtifactStore, ArtifactStoreLimitExceeded
+from agentic_evalkit.artifacts import ArtifactRef, ArtifactStore, ArtifactStoreLimitExceeded
 
 
 def test_artifacts_are_content_addressed_and_deduplicated(tmp_path: Path) -> None:
@@ -73,3 +75,34 @@ def test_writes_are_not_left_as_stray_temp_files(tmp_path: Path) -> None:
     store.put_bytes(b"payload", media_type="text/plain")
     leftover_temp_files = [p for p in tmp_path.iterdir() if p.name.startswith(".tmp-")]
     assert leftover_temp_files == []
+
+
+async def test_put_bytes_async_stores_deduplicates_and_runs_in_worker_thread(
+    tmp_path: Path,
+) -> None:
+    event_loop_thread = threading.get_ident()
+    observed_threads: list[int] = []
+
+    class _TrackingStore(ArtifactStore):
+        def put_bytes(self, data: bytes, *, media_type: str, redacted: bool = False) -> ArtifactRef:
+            observed_threads.append(threading.get_ident())
+            return super().put_bytes(data, media_type=media_type, redacted=redacted)
+
+    store = _TrackingStore(tmp_path)
+    first = await store.put_bytes_async(b"same", media_type="text/plain", redacted=True)
+    second = await store.put_bytes_async(b"same", media_type="text/plain", redacted=True)
+
+    assert first == second
+    assert store.read(first) == b"same"
+    assert store.metadata(first).redacted is True
+    assert len(observed_threads) == 2
+    assert all(tid != event_loop_thread for tid in observed_threads)
+
+
+async def test_put_bytes_async_over_configured_maximum_raises_without_writing(
+    tmp_path: Path,
+) -> None:
+    store = ArtifactStore(tmp_path, max_bytes=4)
+    with pytest.raises(ArtifactStoreLimitExceeded):
+        await store.put_bytes_async(b"too-large", media_type="text/plain")
+    assert os.listdir(tmp_path) == []
