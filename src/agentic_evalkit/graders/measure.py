@@ -39,6 +39,7 @@ rather than an implementation detail.
 
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Literal
 
@@ -62,7 +63,16 @@ if TYPE_CHECKING:
     from agentic_evalkit.graders.judge import JudgeClient, JudgeResponse
     from agentic_evalkit.models.calibration import LabeledJudgeSample
 
-__all__ = ["DEFAULT_PASS_SCORE_THRESHOLD", "measure_calibration"]
+__all__ = [
+    "DEFAULT_CALIBRATION_CONCURRENCY",
+    "DEFAULT_PASS_SCORE_THRESHOLD",
+    "measure_calibration",
+]
+
+#: Default cap on concurrent in-flight judge requests during calibration.
+#: Calibration sets require at least 30 samples per class (60+ total), so
+#: bounding concurrency speeds up measurement without flooding a provider.
+DEFAULT_CALIBRATION_CONCURRENCY = 8
 
 #: The score at or above which a judge's verdict counts as "this answer is
 #: good", mirroring ``JudgeGrader``'s own ``pass_score_threshold`` default so
@@ -180,17 +190,19 @@ async def measure_calibration(
     redaction_policy: RedactionPolicy = DEFAULT_REDACTION_POLICY,
     max_candidate_output_chars: int | None = DEFAULT_MAX_CANDIDATE_OUTPUT_CHARS,
     now: datetime | None = None,
+    concurrency: int = DEFAULT_CALIBRATION_CONCURRENCY,
 ) -> CalibrationArtifact:
     """Run ``judge`` over ``samples`` and record how often it was right.
 
-    The judge is called exactly once per sample, in order. Each verdict is
-    compared against that sample's human label and lands in one of the four
-    confusion-matrix cells; a sample the judge declined or failed on lands in
-    ``abstained_count``/``error_count`` instead, so a judge cannot improve its
-    measured accuracy by refusing the questions it would have got wrong.
-    Those non-verdict counts also feed the coverage floor on the artifact:
-    a high abstain/error share blocks gating even when the answered rows look
-    perfect (ADR-0024).
+    The judge is called once per sample, with at most ``concurrency`` requests
+    in flight at a time, and outcomes are aggregated in input order. Each
+    verdict is compared against that sample's human label and lands in one of
+    the four confusion-matrix cells; a sample the judge declined or failed on
+    lands in ``abstained_count``/``error_count`` instead, so a judge cannot
+    improve its measured accuracy by refusing the questions it would have got
+    wrong. Those non-verdict counts also feed the coverage floor on the
+    artifact: a high abstain/error share blocks gating even when the answered
+    rows look perfect (ADR-0024).
 
     Candidate text is redacted then truncated with the same defaults
     :class:`~agentic_evalkit.graders.judge.JudgeGrader` uses, so the
@@ -231,27 +243,54 @@ async def measure_calibration(
             current UTC time; tests pass a fixed value. Must be
             timezone-aware -- ``CalibrationArtifact`` rejects a naive
             timestamp rather than risk a comparison crash later.
+        concurrency: Maximum number of in-flight judge requests. Must be at
+            least 1; defaults to :data:`DEFAULT_CALIBRATION_CONCURRENCY`.
 
     Returns:
         A dated :class:`~agentic_evalkit.graders.calibration.CalibrationArtifact`
         whose ``expires_at`` is ``calibrated_at`` plus the project's maximum
         calibration age.
+
+    Raises:
+        ValueError: If ``concurrency`` is less than 1.
     """
+    if concurrency < 1:
+        raise ValueError(f"concurrency must be >= 1, got {concurrency}")
+
     judge_fingerprint = judge.fingerprint
     calibrated_at = now or datetime.now(UTC)
 
     true_positive = true_negative = false_positive = false_negative = 0
     abstained_count = error_count = 0
 
-    for sample in samples:
-        outcome = await _judge_one(
-            judge,
-            sample,
-            judge_fingerprint=judge_fingerprint,
-            pass_score_threshold=pass_score_threshold,
-            redaction_policy=redaction_policy,
-            max_candidate_output_chars=max_candidate_output_chars,
-        )
+    outcomes: list[_JudgeOutcome]
+    if samples:
+        semaphore = asyncio.Semaphore(concurrency)
+
+        async def _bounded_judge_one(sample: LabeledJudgeSample) -> _JudgeOutcome:
+            async with semaphore:
+                return await _judge_one(
+                    judge,
+                    sample,
+                    judge_fingerprint=judge_fingerprint,
+                    pass_score_threshold=pass_score_threshold,
+                    redaction_policy=redaction_policy,
+                    max_candidate_output_chars=max_candidate_output_chars,
+                )
+
+        tasks = [asyncio.create_task(_bounded_judge_one(sample)) for sample in samples]
+        try:
+            outcomes = await asyncio.gather(*tasks)
+        except BaseException:
+            for task in tasks:
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            raise
+    else:
+        outcomes = []
+
+    for sample, outcome in zip(samples, outcomes, strict=True):
         if outcome == "abstained":
             abstained_count += 1
         elif outcome == "errored":
