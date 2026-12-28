@@ -103,6 +103,7 @@ from agentic_evalkit.provenance import (
 from agentic_evalkit.redaction import DEFAULT_REDACTION_POLICY, apply_redaction
 from agentic_evalkit.reporters import REPORTER_FORMATS
 from agentic_evalkit.runner import EvalRunner
+from agentic_evalkit.selection import planned_total_samples
 from agentic_evalkit.stats import build_report_aggregates
 from agentic_evalkit.targets.callable import CallableTarget
 from agentic_evalkit.targets.http import HttpTarget
@@ -501,14 +502,29 @@ def _with_provenance_fingerprints(
 
 
 def _preflight_summary(manifest: EvalRunManifest, target_config: object, *, ref: DatasetRef) -> str:
-    return (
-        f"dataset={ref.provider}:{ref.dataset_id} "
-        f"config={ref.config or '<auto>'} split={ref.split or '<auto>'} "
-        f"adapter={manifest.adapter} grader={manifest.grader} "
-        f"target={type(target_config).__name__} "
-        f"limit={manifest.selection.limit} attempts={manifest.attempts} "
-        f"concurrency={manifest.concurrency}"
+    selection = manifest.selection
+    parts = [
+        f"dataset={ref.provider}:{ref.dataset_id}",
+        f"config={ref.config or '<auto>'}",
+        f"split={ref.split or '<auto>'}",
+        f"adapter={manifest.adapter}",
+        f"grader={manifest.grader}",
+        f"target={type(target_config).__name__}",
+    ]
+    if selection.sample_ids:
+        parts.append(f"sample_ids={','.join(selection.sample_ids)}")
+    if selection.filter is not None:
+        parts.append(f"filter={selection.filter!r}")
+    if selection.offset:
+        parts.append(f"offset={selection.offset}")
+    parts.extend(
+        [
+            f"limit={selection.limit}",
+            f"attempts={manifest.attempts}",
+            f"concurrency={manifest.concurrency}",
+        ]
     )
+    return " ".join(parts)
 
 
 def _default_output_dir() -> Path:
@@ -566,6 +582,20 @@ def run(
     limit: Annotated[
         int | None, typer.Option("--limit", help="Override the manifest's sample limit.")
     ] = None,
+    offset: Annotated[
+        int | None, typer.Option("--offset", help="Override the manifest's sample offset.")
+    ] = None,
+    sample_ids: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--sample-id",
+            help="Run only the specified sample ID(s). Repeat to select multiple samples.",
+        ),
+    ] = None,
+    filter_expr: Annotated[
+        str | None,
+        typer.Option("--filter", help="Override the manifest's sample filter predicate."),
+    ] = None,
     output_dir: Annotated[
         Path | None, typer.Option("--output-dir", help="Directory for the JSON report.")
     ] = None,
@@ -601,9 +631,18 @@ def run(
     manifest, adapters, graders = run_cli_command(
         lambda: components_for_document(document), debug=debug
     )
+    selection_updates: dict[str, object] = {}
     if limit is not None:
+        selection_updates["limit"] = limit
+    if offset is not None:
+        selection_updates["offset"] = offset
+    if sample_ids is not None:
+        selection_updates["sample_ids"] = tuple(sample_ids)
+    if filter_expr is not None:
+        selection_updates["filter"] = filter_expr
+    if selection_updates:
         manifest = manifest.model_copy(
-            update={"selection": manifest.selection.model_copy(update={"limit": limit})}
+            update={"selection": manifest.selection.model_copy(update=selection_updates)}
         )
     manifest = _with_provenance_fingerprints(manifest, document.target)
 
@@ -634,7 +673,7 @@ def run(
         TimeElapsedColumn(),
         console=console,
     )
-    task_id = progress.add_task("running", total=manifest.selection.limit or None)
+    task_id = progress.add_task("running", total=planned_total_samples(manifest.selection) or None)
 
     def _sink(event: RunEvent) -> None:
         # Rich's Progress.update() expects `description` to be a plain `str`

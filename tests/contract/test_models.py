@@ -264,6 +264,13 @@ def test_dataset_selection_round_trips() -> None:
     assert DatasetSelection.model_validate_json(selection.model_dump_json()) == selection
 
 
+def test_dataset_selection_with_sample_ids_round_trips() -> None:
+    selection = DatasetSelection(
+        offset=1, limit=10, filter="tag=math", sample_ids=("gsm8k:1", "gsm8k:2")
+    )
+    assert DatasetSelection.model_validate_json(selection.model_dump_json()) == selection
+
+
 def test_sampling_policy_round_trips() -> None:
     policy = SamplingPolicy(seed=42, temperature=0.0, attempts=1)
     assert SamplingPolicy.model_validate_json(policy.model_dump_json()) == policy

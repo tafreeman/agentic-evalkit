@@ -191,6 +191,9 @@ def _manifest_params(run: EvalRunResult) -> dict[str, str]:
         "selection.offset": manifest.selection.offset,
         "selection.limit": manifest.selection.limit,
         "selection.filter": manifest.selection.filter,
+        "selection.sample_ids": (
+            ",".join(manifest.selection.sample_ids) if manifest.selection.sample_ids else None
+        ),
         "dataset.provider": manifest.dataset_ref.provider,
         "dataset.id": dataset.dataset_id,
         "dataset.revision": dataset.revision,

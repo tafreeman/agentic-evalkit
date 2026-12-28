@@ -69,6 +69,7 @@ from agentic_evalkit.models import (
     is_output_spill_error_record,
 )
 from agentic_evalkit.redaction import DEFAULT_REDACTION_POLICY, RedactionPolicy, redact_text
+from agentic_evalkit.selection import parse_filter, planned_total_samples
 
 if TYPE_CHECKING:
     from agentic_evalkit.artifacts import ArtifactRef, ArtifactStore
@@ -262,7 +263,7 @@ class EvalRunner:
             RunStarted(
                 run_id=run_id,
                 run_name=manifest.run_name,
-                total_samples=manifest.selection.limit,
+                total_samples=planned_total_samples(manifest.selection),
                 started_at=started_at,
             )
         )
@@ -362,6 +363,18 @@ class EvalRunner:
                 message=f"manifest.attempts must be >= 1, got {manifest.attempts}",
                 context={"attempts": manifest.attempts},
             )
+        if manifest.selection.offset < 0:
+            raise ManifestValidationError(
+                message=f"manifest.selection.offset must be >= 0, got {manifest.selection.offset}",
+                context={"offset": manifest.selection.offset},
+            )
+        if manifest.selection.limit is not None and manifest.selection.limit < 0:
+            raise ManifestValidationError(
+                message=f"manifest.selection.limit must be >= 0, got {manifest.selection.limit}",
+                context={"limit": manifest.selection.limit},
+            )
+        if manifest.selection.filter is not None:
+            parse_filter(manifest.selection.filter)
 
     async def _prepare_samples(
         self, manifest: EvalRunManifest, resolved_dataset: ResolvedDataset
@@ -379,13 +392,68 @@ class EvalRunner:
         """
         adapter = self._adapters[manifest.adapter]
         selection = manifest.selection
-        records = [
-            record
-            async for record in self._catalog.iter_records(
-                resolved_dataset, offset=selection.offset, limit=selection.limit
+        if not selection.sample_ids and selection.filter is None:
+            records = [
+                record
+                async for record in self._catalog.iter_records(
+                    resolved_dataset, offset=selection.offset, limit=selection.limit
+                )
+            ]
+            return tuple(adapter.prepare(record) for record in records)
+
+        requested_ids = frozenset(selection.sample_ids)
+        predicate = parse_filter(selection.filter) if selection.filter is not None else None
+        seen_requested_ids: set[str] = set()
+        filter_matched = 0
+        skipped = 0
+        selected: list[EvalSample] = []
+
+        async for record in self._catalog.iter_records(resolved_dataset, offset=0, limit=None):
+            sample = adapter.prepare(record)
+            if requested_ids:
+                if sample.sample_id not in requested_ids:
+                    continue
+                seen_requested_ids.add(sample.sample_id)
+            if predicate is not None:
+                if not predicate.matches(sample):
+                    if requested_ids and seen_requested_ids == requested_ids:
+                        break
+                    continue
+                filter_matched += 1
+            if skipped < selection.offset:
+                skipped += 1
+            elif selection.limit is None or len(selected) < selection.limit:
+                selected.append(sample)
+
+            if requested_ids:
+                if seen_requested_ids == requested_ids:
+                    break
+            elif (
+                selection.limit is not None
+                and len(selected) >= selection.limit
+                and (selection.limit > 0 or predicate is None or filter_matched > 0)
+            ):
+                break
+
+        if requested_ids:
+            missing_ids = tuple(
+                dict.fromkeys(
+                    sample_id
+                    for sample_id in selection.sample_ids
+                    if sample_id not in seen_requested_ids
+                )
             )
-        ]
-        return tuple(adapter.prepare(record) for record in records)
+            if missing_ids:
+                raise ManifestValidationError(
+                    message=f"selection.sample_ids not found in dataset: {', '.join(missing_ids)}",
+                    context={"missing_sample_ids": missing_ids},
+                )
+        if predicate is not None and filter_matched == 0:
+            raise ManifestValidationError(
+                message=f"selection.filter matched zero samples: {selection.filter!r}",
+                context={"filter": selection.filter},
+            )
+        return tuple(selected)
 
     async def _execute_all(
         self,
