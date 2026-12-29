@@ -95,7 +95,7 @@ These commands use [uv](https://docs.astral.sh/uv/), a Python package manager, a
 | `doctor` | Checks Python, file write access, Hugging Face access, and the optional `swebench` extra. Exits `3` if any check fails. |
 | `datasets curated` | Lists the built-in presets (`gsm8k`, `swe-bench-verified`). Works offline. |
 | `datasets search` / `inspect` / `preview` / `pull` | Searches Hugging Face, shows a dataset's details, shows a few rows, or caches a page of rows for offline use. |
-| `init --preset <name>` | Writes a starter manifest from a built-in preset. |
+| `init --preset <name>` / `--template <name>` | Writes a starter manifest from a built-in preset or local starter template (`local-qa`), with optional `--target-kind` flags. |
 | `validate <manifest>` | Checks a manifest without running anything. |
 | `run <manifest>` | Runs the evaluation and writes a JSON report. Add `--checkpoint-dir` to save finished attempts, so `--resume` can continue an interrupted run. |
 | `report <run.json>` | Rebuilds the report as JSONL, Markdown, or HTML. |
@@ -110,7 +110,7 @@ Run `agentic-evalkit <command> --help` for every option, or read the [CLI refere
 
 ### Testing your own system from the CLI
 
-`init` only knows the two built-in presets, so to test your own system you edit the `target` section of the manifest. The CLI can build three kinds of target, and the section for a web service looks like this:
+You can scaffold a local dataset and starter target directly with `agentic-evalkit init --template local-qa`, or combine `--preset` or `--template` with `--target-kind` (`callable`, `subprocess`, `http`) and target flags (`--target-callable`, `--target-cmd`, `--target-url`, `--credential-hook`). You can also edit the `target` section of any manifest by hand. The CLI can build three kinds of target, and the section for a web service looks like this:
 
 ```yaml
 target:
@@ -193,7 +193,7 @@ The [MLflow and Langfuse guide](docs/guides/mlflow-langfuse-bridge.md) covers th
 
 ## Limitations and known gaps
 
-- `init` only creates manifests for the two built-in presets, so testing your own data from the CLI means writing the manifest by hand. That manifest accepts only the adapter and grader names listed above, or a pair from your own `components:` file.
+- `init` scaffolds the built-in presets (`gsm8k`, `swe-bench-verified`) and local starter templates (`local-qa`) with `callable`, `subprocess`, or `http` targets, but does not infer columns from existing datasets interactively. Manifests accept only the adapter and grader names listed above, or a pair from your own `components:` file.
 - `McpTarget` and `ClaudeAgentTarget` cannot be set in a manifest, so use them from Python.
 - Local datasets must live under the current working directory when you use the CLI, and paths outside it are refused.
 - `compare` pairs only the samples that both runs share. It refuses runs with different settings or with no samples in common, but if one run has 5 samples and the other has 10, it compares the 5 they share and prints a warning. With `--format json` there is no warning line, so check `left_only_count` and `right_only_count`.

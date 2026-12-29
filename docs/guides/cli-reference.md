@@ -22,7 +22,7 @@ agentic-evalkit <command> --help   # options for the installed version
 | `datasets inspect` | Resolve a dataset locator and display its metadata. |
 | `datasets preview` | Preview one page of raw dataset records. |
 | `datasets pull` | Resolve and cache one immutable dataset page. |
-| `init` | Create a manifest from a curated preset. |
+| `init` | Create a manifest from a curated preset or local starter template. |
 | `validate` | Validate a manifest without executing it. |
 | `calibrate` | Measure a judge against labeled answers and write its calibration. |
 | `run` | Execute a manifest and write canonical JSON. |
@@ -97,13 +97,19 @@ writers.
 
 ```bash
 agentic-evalkit init --preset gsm8k --output eval.yaml
+agentic-evalkit init --template local-qa --output eval.yaml
+agentic-evalkit init --template local-qa --target-kind http \
+  --target-url https://agent.example.com/eval --credential-hook AGENT_TOKEN
 agentic-evalkit validate eval.yaml
 ```
 
-`init` requires the `--preset` option (`datasets curated` lists the available
-names) and refuses to overwrite an existing file unless you pass `--force`. The
-manifest it writes uses the package's smoke target, so you can exercise the
-pipeline before swapping in a callable, subprocess, or HTTP target.
+`init` accepts either `--preset` (`datasets curated` lists the available names)
+or `--template` (such as `local-qa`, which scaffolds a local `questions.jsonl`
+dataset and a runnable `starter_target.py` for offline runs). You can combine
+either option with `--target-kind` (`callable`, `subprocess`, `http`) and
+`--target-callable`, `--target-cmd`, `--target-url`, or `--credential-hook` to
+configure your own system directly. Without `--force`, `init` refuses to
+overwrite any existing planned output file.
 
 `validate` checks manifest parsing and typed constraints only, so it does not
 resolve a dataset, contact a target, or start an evaluation.
