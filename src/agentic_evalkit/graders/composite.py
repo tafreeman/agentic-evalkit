@@ -19,6 +19,7 @@ component, never as a silent zero score that could be mistaken for a real
 failing grade.
 """
 
+import asyncio
 import math
 from datetime import UTC, datetime
 from typing import Any, cast
@@ -101,24 +102,70 @@ class WeightedGrader:
 class CompositeGrader:
     """Combines graders into one verdict; a hard-gate failure can't be outweighed elsewhere.
 
+    Component graders run concurrently via ``asyncio.gather`` so per-sample
+    latency scales with the slowest component rather than the sum of all
+    components. Each component's result is still recorded in ``evidence["children"]``
+    in the exact declaration order of ``graders``.
+
     Args:
         name: A stable label for this grader, recorded on the composite's
             ``GradeResult`` so you can tell which grader produced it.
         graders: The component graders, each wrapped in a ``WeightedGrader``,
-            in the order they should be evaluated. That order is preserved
+            in the order they should appear in the output. Component graders
+            are awaited concurrently, and their declaration order is preserved
             in the evidence so a report can show exactly how much each
             component contributed to the final result.
+        max_concurrency: Optional upper bound on how many component graders
+            may execute concurrently within a single ``grade`` call. ``None``
+            (the default) runs all components concurrently without a cap.
+            Must be an integer >= 1 when provided.
+
+    Raises:
+        ValueError: If ``max_concurrency`` is a boolean or less than 1.
     """
 
-    def __init__(self, *, name: str, graders: tuple[WeightedGrader, ...]) -> None:
+    def __init__(
+        self,
+        *,
+        name: str,
+        graders: tuple[WeightedGrader, ...],
+        max_concurrency: int | None = None,
+    ) -> None:
+        if max_concurrency is not None and (
+            isinstance(max_concurrency, bool) or max_concurrency < 1
+        ):
+            raise ValueError(f"max_concurrency must be >= 1, got {max_concurrency!r}")
         self._name = name
         self._graders = graders
+        self._max_concurrency = max_concurrency
 
     async def grade(self, sample: EvalSample, execution: NormalizedExecutionResult) -> GradeResult:
         now = datetime.now(UTC)
-        child_results: list[GradeResult] = []
-        for component in self._graders:
-            child_results.append(await self._grade_component(component, sample, execution))
+        child_results: list[GradeResult]
+        if self._graders:
+            semaphore = (
+                asyncio.Semaphore(self._max_concurrency)
+                if self._max_concurrency is not None
+                else None
+            )
+
+            async def _run_component(component: WeightedGrader) -> GradeResult:
+                if semaphore is None:
+                    return await self._grade_component(component, sample, execution)
+                async with semaphore:
+                    return await self._grade_component(component, sample, execution)
+
+            tasks = [asyncio.create_task(_run_component(component)) for component in self._graders]
+            try:
+                child_results = list(await asyncio.gather(*tasks))
+            except BaseException:
+                for task in tasks:
+                    if not task.done():
+                        task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+                raise
+        else:
+            child_results = []
 
         any_hard_gate_failed = any(
             component.hard_gate and child.status is GradeStatus.FAIL
