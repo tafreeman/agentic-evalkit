@@ -89,6 +89,8 @@ def build_envelope(
         "finished_at": run.finished_at.isoformat() if run.finished_at is not None else None,
         "generated_at": generated_at if generated_at is not None else _default_generated_at(),
     }
+    if run.halt_reason is not None:
+        envelope["halt_reason"] = cast("JsonValue", run.halt_reason.model_dump(mode="json"))
     if aggregates is not None:
         envelope["aggregates"] = aggregates
     return envelope

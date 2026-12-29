@@ -43,6 +43,7 @@ from agentic_evalkit.models import (
     DatasetRef,
     DatasetSelection,
     EvalRunManifest,
+    RunLimits,
     SamplingPolicy,
 )
 from agentic_evalkit.models.base import FrozenModel
@@ -164,6 +165,7 @@ class _ManifestFile(FrozenModel):
     contamination: ContaminationMetadata | None = None
     field_map: FieldMapConfig | None = None
     components: ComponentFactoryConfig | None = None
+    limits: RunLimits | None = None
 
 
 #: The fixed placeholder name used as ``EvalRunManifest.target_name`` for
@@ -190,6 +192,7 @@ class ManifestDocument(FrozenModel):
     manifest: EvalRunManifest
     field_map: FieldMapConfig | None = None
     components: ComponentFactoryConfig | None = None
+    limits: RunLimits | None = None
     target: CallableTargetConfig | SubprocessTargetConfig | HttpTargetConfig = Field(
         discriminator="kind"
     )
@@ -325,6 +328,7 @@ def load_manifest(path: str | Path) -> ManifestDocument:
         target=parsed.target,
         field_map=parsed.field_map,
         components=components,
+        limits=parsed.limits,
     )
 
 
@@ -374,5 +378,7 @@ def dump_manifest(document: ManifestDocument) -> str:
         payload["field_map"] = document.field_map.model_dump(mode="json", exclude_none=True)
     if document.components is not None:
         payload["components"] = document.components.model_dump(mode="json", exclude_none=True)
+    if document.limits is not None:
+        payload["limits"] = document.limits.model_dump(mode="json", exclude_none=True)
 
     return yaml.safe_dump(payload, sort_keys=True, default_flow_style=False)

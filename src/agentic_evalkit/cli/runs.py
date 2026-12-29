@@ -52,6 +52,7 @@ from typing import TYPE_CHECKING, Annotated
 
 import httpx
 import typer
+from pydantic import ValidationError
 from rich.progress import BarColumn, Progress, TextColumn, TimeElapsedColumn
 from rich.text import Text
 
@@ -69,8 +70,15 @@ from agentic_evalkit.cli.app import ExitCode, app, console, run_cli_command, saf
 from agentic_evalkit.cli.datasets import build_catalog
 from agentic_evalkit.components import load_component_bundle
 from agentic_evalkit.datasets.presets import BUILTIN_PRESETS, DatasetPreset
+from agentic_evalkit.errors import JsonValue as ErrorContextValue
 from agentic_evalkit.errors import ManifestValidationError
-from agentic_evalkit.events import ExecutionCompleted, RunEvent, SampleCompleted, SampleStarted
+from agentic_evalkit.events import (
+    ExecutionCompleted,
+    RunEvent,
+    RunLimitReached,
+    SampleCompleted,
+    SampleStarted,
+)
 from agentic_evalkit.examples.reference_judge import ReferenceJudgeClient
 from agentic_evalkit.graders.composite import CompositeGrader, WeightedGrader
 from agentic_evalkit.graders.exact import ExactMatchGrader
@@ -93,6 +101,7 @@ from agentic_evalkit.models import (
     EvalRunResult,
     GradeResult,
     ResolvedDataset,
+    RunLimits,
     SamplingPolicy,
     SourceRecord,
     is_output_spill_error_record,
@@ -583,6 +592,95 @@ _OBJECTIVE_GRADER_TYPES: frozenset[str] = frozenset(
 )
 
 
+def _parse_fail_on_error(raw: str) -> int | float:
+    """Parse ``--fail-on-error`` into an integer count or fractional rate."""
+    stripped = raw.strip()
+    if not stripped:
+        raise ManifestValidationError(
+            message="--fail-on-error must be a positive integer or a float in (0.0, 1.0]",
+            context={
+                "errors": (
+                    {
+                        "path": "fail_on_error",
+                        "message": "must be a positive integer or a float in (0.0, 1.0]",
+                    },
+                )
+            },
+        )
+    if stripped.lstrip("+-").isdigit():
+        return int(stripped)
+    try:
+        return float(stripped)
+    except ValueError as error:
+        raise ManifestValidationError(
+            message=(
+                f"--fail-on-error must be a positive integer or a float in (0.0, 1.0], got {raw!r}"
+            ),
+            context={
+                "errors": (
+                    {
+                        "path": "fail_on_error",
+                        "message": "must be a positive integer or a float in (0.0, 1.0]",
+                    },
+                )
+            },
+        ) from error
+
+
+def _parse_cli_run_limits(
+    *,
+    cost_limit: float | None,
+    token_limit: int | None,
+    time_limit: float | None,
+    fail_on_error: str | None,
+) -> RunLimits | None:
+    """Validate CLI run-limit flags upfront and return a ``RunLimits`` or ``None``."""
+    if cost_limit is None and token_limit is None and time_limit is None and fail_on_error is None:
+        return None
+    parsed_fail_on_error = (
+        _parse_fail_on_error(fail_on_error) if fail_on_error is not None else None
+    )
+    try:
+        return RunLimits(
+            cost_limit_usd=cost_limit,
+            token_limit=token_limit,
+            time_limit_seconds=time_limit,
+            fail_on_error=parsed_fail_on_error,
+        )
+    except ValidationError as error:
+        entries: tuple[ErrorContextValue, ...] = tuple(
+            {
+                "path": ".".join(str(part) for part in item["loc"]) or "limits",
+                "message": item["msg"],
+            }
+            for item in error.errors()
+        )
+        raise ManifestValidationError(
+            message=f"invalid run limits: {error.errors()[0]['msg']}",
+            context={"errors": entries},
+        ) from error
+
+
+def _merge_run_limits(
+    manifest_limits: RunLimits | None, cli_limits: RunLimits | None
+) -> RunLimits | None:
+    """Merge manifest ``limits`` with CLI overrides (CLI wins per field)."""
+    if manifest_limits is None:
+        return cli_limits
+    if cli_limits is None:
+        return manifest_limits
+    updates: dict[str, object] = {}
+    if cli_limits.cost_limit_usd is not None:
+        updates["cost_limit_usd"] = cli_limits.cost_limit_usd
+    if cli_limits.token_limit is not None:
+        updates["token_limit"] = cli_limits.token_limit
+    if cli_limits.time_limit_seconds is not None:
+        updates["time_limit_seconds"] = cli_limits.time_limit_seconds
+    if cli_limits.fail_on_error is not None:
+        updates["fail_on_error"] = cli_limits.fail_on_error
+    return manifest_limits.model_copy(update=updates) if updates else manifest_limits
+
+
 def _validate_run_gates(*, min_pass_rate: float | None, max_failures: int | None) -> None:
     if min_pass_rate is not None and (
         math.isnan(min_pass_rate) or math.isinf(min_pass_rate) or not (0.0 <= min_pass_rate <= 1.0)
@@ -735,6 +833,46 @@ def run(
             ),
         ),
     ] = False,
+    cost_limit: Annotated[
+        float | None,
+        typer.Option(
+            "--cost-limit",
+            help=(
+                "Stop scheduling new attempts once cumulative cost_usd reaches "
+                "this positive USD ceiling."
+            ),
+        ),
+    ] = None,
+    token_limit: Annotated[
+        int | None,
+        typer.Option(
+            "--token-limit",
+            help=(
+                "Stop scheduling new attempts once cumulative input+output tokens "
+                "reach this positive ceiling."
+            ),
+        ),
+    ] = None,
+    time_limit: Annotated[
+        float | None,
+        typer.Option(
+            "--time-limit",
+            help=(
+                "Stop scheduling new attempts once elapsed wall time reaches "
+                "this positive limit in seconds."
+            ),
+        ),
+    ] = None,
+    fail_on_error: Annotated[
+        str | None,
+        typer.Option(
+            "--fail-on-error",
+            help=(
+                "Stop scheduling new attempts on operational errors: positive integer "
+                "count or fractional error rate in (0.0, 1.0]."
+            ),
+        ),
+    ] = None,
     yes: Annotated[
         bool, typer.Option("--yes", help="Skip the interactive confirmation prompt.")
     ] = False,
@@ -765,7 +903,17 @@ def run(
         lambda: _validate_run_gates(min_pass_rate=min_pass_rate, max_failures=max_failures),
         debug=debug,
     )
+    cli_limits = run_cli_command(
+        lambda: _parse_cli_run_limits(
+            cost_limit=cost_limit,
+            token_limit=token_limit,
+            time_limit=time_limit,
+            fail_on_error=fail_on_error,
+        ),
+        debug=debug,
+    )
     document = run_cli_command(lambda: load_manifest(manifest_path), debug=debug)
+    effective_limits = _merge_run_limits(document.limits, cli_limits)
     if (resume or retry_interrupted) and checkpoint_dir is None:
         run_cli_command(lambda: _checkpoint_required(), debug=debug)
     manifest, adapters, graders = run_cli_command(
@@ -836,6 +984,8 @@ def run(
             progress.update(task_id, description=f"executed {event.sample_id}: {event.status}")
         elif isinstance(event, SampleCompleted):
             progress.advance(task_id)
+        elif isinstance(event, RunLimitReached):
+            progress.update(task_id, description=f"limit reached: {event.limit_kind}")
 
     def _action():  # type: ignore[no-untyped-def]
         catalog = _RunnerCatalogAdapter(build_catalog(offline=offline), ref, offline=offline)
@@ -851,11 +1001,15 @@ def run(
         )
         with progress:
             if checkpoint_dir is None:
-                return asyncio.run(runner.run(manifest, event_sink=_sink))
+                return asyncio.run(runner.run(manifest, event_sink=_sink, limits=effective_limits))
             with RunCheckpoint(
                 checkpoint_dir, resume=resume, retry_interrupted=retry_interrupted
             ) as checkpoint:
-                return asyncio.run(runner.run(manifest, event_sink=_sink, checkpoint=checkpoint))
+                return asyncio.run(
+                    runner.run(
+                        manifest, event_sink=_sink, checkpoint=checkpoint, limits=effective_limits
+                    )
+                )
 
     result = run_cli_command(_action, debug=debug)
     result = _with_contamination(result, manifest)
@@ -872,6 +1026,15 @@ def run(
         f"timeouts={summary.timeouts} cancelled={summary.cancelled} "
         f"abstained={summary.abstained} unavailable={summary.unavailable}"
     )
+    if result.halt_reason is not None:
+        halt = result.halt_reason
+        console.print(
+            safe_text(
+                f"halted: limit={halt.limit_kind} threshold={halt.threshold} "
+                f"observed={halt.observed} skipped_attempts={halt.skipped_attempts}"
+            ),
+            soft_wrap=True,
+        )
     # A sample whose oversized output could not be stored keeps the status
     # and the grade it genuinely earned, so it shows up in `outcomes` above
     # as an ordinary pass or fail and changes no count -- which is correct,
@@ -904,7 +1067,7 @@ def run(
     if junit_path is not None:
         console.print(safe_text(f"junit: {junit_path}"), soft_wrap=True)
 
-    if summary.errors > 0 or summary.timeouts > 0:
+    if result.halt_reason is not None or summary.errors > 0 or summary.timeouts > 0:
         raise typer.Exit(code=int(ExitCode.INFRASTRUCTURE_ERROR))
 
     if min_pass_rate is not None or max_failures is not None:

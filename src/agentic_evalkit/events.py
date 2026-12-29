@@ -22,6 +22,7 @@ from datetime import datetime
 from agentic_evalkit.models.base import FrozenModel
 from agentic_evalkit.models.execution import ExecutionStatus
 from agentic_evalkit.models.grades import GradeStatus
+from agentic_evalkit.models.runs import RunLimitKind
 
 
 class RunStarted(FrozenModel):
@@ -80,6 +81,16 @@ class SampleCompleted(FrozenModel):
     completed_at: datetime
 
 
+class RunLimitReached(FrozenModel):
+    """Emitted once when a run-level limit trips and stops scheduling new attempts."""
+
+    run_id: str
+    limit_kind: RunLimitKind
+    threshold: int | float
+    observed: int | float
+    reached_at: datetime
+
+
 class RunCompleted(FrozenModel):
     """Emitted once, after every sample in the run has completed."""
 
@@ -112,6 +123,7 @@ RunEvent = (
     | ExecutionCompleted
     | GradeCompleted
     | SampleCompleted
+    | RunLimitReached
     | RunCompleted
     | RunFailed
 )
@@ -134,6 +146,7 @@ ALL_EVENT_TYPES: tuple[type[FrozenModel], ...] = (
     ExecutionCompleted,
     GradeCompleted,
     SampleCompleted,
+    RunLimitReached,
     RunCompleted,
     RunFailed,
 )
@@ -146,6 +159,7 @@ __all__ = [
     "RunCompleted",
     "RunEvent",
     "RunFailed",
+    "RunLimitReached",
     "RunStarted",
     "SampleCompleted",
     "SampleStarted",
