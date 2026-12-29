@@ -8,6 +8,8 @@ plan (docs/plans/2026-07-02-agentic-evalkit-initial-release.md, Task 10
 Step 2) and must keep passing exactly as written -- don't change it.
 """
 
+import asyncio
+import time
 from datetime import UTC, datetime
 
 import pytest
@@ -374,3 +376,235 @@ async def test_schema_grader_fails_on_type_mismatch() -> None:
     )
     result = await grader.grade(_sample(), execution)
     assert result.status is GradeStatus.FAIL
+
+
+# --- Concurrent component execution tests -----------------------------------
+
+
+class _DelayedNamedGrader:
+    """Fake async grader that sleeps for a configured delay and records overlap."""
+
+    def __init__(
+        self,
+        name: str,
+        delay: float,
+        *,
+        status: GradeStatus = GradeStatus.PASS,
+        score: float | None = 1.0,
+        tracker: dict[str, int] | None = None,
+    ) -> None:
+        self._name = name
+        self._delay = delay
+        self._status = status
+        self._score = score
+        self._tracker = tracker
+
+    async def grade(self, sample: EvalSample, execution: NormalizedExecutionResult) -> GradeResult:
+        if self._tracker is not None:
+            self._tracker["active"] += 1
+            self._tracker["peak"] = max(self._tracker["peak"], self._tracker["active"])
+        try:
+            await asyncio.sleep(self._delay)
+        finally:
+            if self._tracker is not None:
+                self._tracker["active"] -= 1
+        return GradeResult(
+            sample_id=sample.sample_id,
+            grader=self._name,
+            status=self._status,
+            score=self._score,
+            hard_gate=False,
+            created_at=datetime.now(UTC),
+        )
+
+
+@pytest.mark.asyncio
+async def test_components_run_concurrently_and_reduce_latency() -> None:
+    """Three 50ms components overlap in flight and finish near ~50ms rather than ~150ms."""
+    tracker = {"active": 0, "peak": 0}
+    grader = CompositeGrader(
+        name="concurrent@1",
+        graders=(
+            WeightedGrader(
+                _DelayedNamedGrader("g1@1", 0.05, tracker=tracker), weight=1.0, hard_gate=False
+            ),
+            WeightedGrader(
+                _DelayedNamedGrader("g2@1", 0.05, tracker=tracker), weight=1.0, hard_gate=False
+            ),
+            WeightedGrader(
+                _DelayedNamedGrader("g3@1", 0.05, tracker=tracker), weight=1.0, hard_gate=False
+            ),
+        ),
+    )
+
+    started = time.perf_counter()
+    result = await grader.grade(_sample(), _execution())
+    elapsed = time.perf_counter() - started
+
+    assert result.status is GradeStatus.PASS
+    assert result.score == pytest.approx(1.0)
+    assert tracker["peak"] == 3
+    assert elapsed < 0.12
+
+
+@pytest.mark.asyncio
+async def test_reverse_delay_components_preserve_declaration_order_in_evidence() -> None:
+    """Even when later components finish first, evidence['children'] keeps declaration order."""
+    grader = CompositeGrader(
+        name="ordered@1",
+        graders=(
+            WeightedGrader(_DelayedNamedGrader("slow@1", 0.06), weight=1.0, hard_gate=False),
+            WeightedGrader(_DelayedNamedGrader("medium@1", 0.03), weight=2.0, hard_gate=False),
+            WeightedGrader(_DelayedNamedGrader("fast@1", 0.01), weight=3.0, hard_gate=False),
+        ),
+    )
+
+    result = await grader.grade(_sample(), _execution())
+    children = result.evidence["children"]
+    assert isinstance(children, list)
+    assert [child["grader"] for child in children] == ["slow@1", "medium@1", "fast@1"]
+    assert [child["weight"] for child in children] == [1.0, 2.0, 3.0]
+
+
+@pytest.mark.asyncio
+async def test_exception_isolation_during_parallel_execution() -> None:
+    """A raising component becomes ERROR without interrupting sibling components in flight."""
+
+    class _DelayedRaisingGrader:
+        async def grade(
+            self, sample: EvalSample, execution: NormalizedExecutionResult
+        ) -> GradeResult:
+            await asyncio.sleep(0.01)
+            raise RuntimeError("parallel boom")
+
+    tracker = {"active": 0, "peak": 0}
+    grader = CompositeGrader(
+        name="isolated@1",
+        graders=(
+            WeightedGrader(
+                _DelayedNamedGrader("slow_pass@1", 0.04, tracker=tracker),
+                weight=1.0,
+                hard_gate=False,
+            ),
+            WeightedGrader(_DelayedRaisingGrader(), weight=5.0, hard_gate=False),
+            WeightedGrader(
+                _DelayedNamedGrader("fast_pass@1", 0.02, tracker=tracker),
+                weight=1.0,
+                hard_gate=False,
+            ),
+        ),
+    )
+
+    result = await grader.grade(_sample(), _execution())
+    assert result.status is GradeStatus.PASS
+    assert result.score == pytest.approx(1.0)
+    assert tracker["peak"] == 2
+    children = result.evidence["children"]
+    assert isinstance(children, list)
+    assert [child["status"] for child in children] == [
+        GradeStatus.PASS.value,
+        GradeStatus.ERROR.value,
+        GradeStatus.PASS.value,
+    ]
+    assert children[1]["score"] is None
+    assert "parallel boom" in children[1]["evidence"]["error"]
+
+
+@pytest.mark.asyncio
+async def test_max_concurrency_bounds_in_flight_components() -> None:
+    """Setting max_concurrency caps the number of simultaneously active components."""
+    tracker = {"active": 0, "peak": 0}
+    grader = CompositeGrader(
+        name="bounded@1",
+        graders=tuple(
+            WeightedGrader(
+                _DelayedNamedGrader(f"g{i}@1", 0.03, tracker=tracker),
+                weight=1.0,
+                hard_gate=False,
+            )
+            for i in range(5)
+        ),
+        max_concurrency=2,
+    )
+
+    result = await grader.grade(_sample(), _execution())
+    assert result.status is GradeStatus.PASS
+    assert tracker["peak"] == 2
+    children = result.evidence["children"]
+    assert isinstance(children, list)
+    assert [child["grader"] for child in children] == [f"g{i}@1" for i in range(5)]
+
+
+@pytest.mark.parametrize("bad_value", [0, -1, -10, True, False])
+def test_max_concurrency_rejects_invalid_values(bad_value: int | bool) -> None:
+    with pytest.raises(ValueError, match="max_concurrency must be >= 1"):
+        CompositeGrader(name="invalid@1", graders=(), max_concurrency=bad_value)
+
+
+@pytest.mark.asyncio
+async def test_empty_graders_returns_unavailable_with_empty_children() -> None:
+    grader = CompositeGrader(name="empty@1", graders=())
+    result = await grader.grade(_sample(), _execution())
+    assert result.status is GradeStatus.UNAVAILABLE
+    assert result.score is None
+    assert result.hard_gate is False
+    assert result.evidence == {"children": []}
+
+
+@pytest.mark.asyncio
+async def test_cancellation_cancels_pending_component_tasks_without_leaking() -> None:
+    """Cancelling grade() cancels pending sibling tasks and re-raises CancelledError."""
+    started = asyncio.Event()
+    cancelled_flag = False
+
+    class _PendingGrader:
+        async def grade(
+            self, sample: EvalSample, execution: NormalizedExecutionResult
+        ) -> GradeResult:
+            nonlocal cancelled_flag
+            started.set()
+            try:
+                await asyncio.sleep(10.0)
+            except asyncio.CancelledError:
+                cancelled_flag = True
+                raise
+            return GradeResult(
+                sample_id=sample.sample_id,
+                grader="pending@1",
+                status=GradeStatus.PASS,
+                score=1.0,
+                hard_gate=False,
+                created_at=datetime.now(UTC),
+            )
+
+    grader = CompositeGrader(
+        name="cancel@1",
+        graders=(
+            WeightedGrader(_StaticGrader(GradeStatus.PASS, 1.0), weight=1.0, hard_gate=False),
+            WeightedGrader(_PendingGrader(), weight=1.0, hard_gate=False),
+        ),
+    )
+
+    outer_task = asyncio.create_task(grader.grade(_sample(), _execution()))
+    await started.wait()
+    outer_task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await outer_task
+    assert cancelled_flag is True
+
+
+def test_max_concurrency_grader_reusable_across_event_loops() -> None:
+    """Creating the semaphore per grade() call allows reusing a grader across event loops."""
+    grader = CompositeGrader(
+        name="reusable@1",
+        graders=(
+            WeightedGrader(_DelayedNamedGrader("g1@1", 0.01), weight=1.0, hard_gate=False),
+            WeightedGrader(_DelayedNamedGrader("g2@1", 0.01), weight=1.0, hard_gate=False),
+        ),
+        max_concurrency=1,
+    )
+
+    first = asyncio.run(grader.grade(_sample(), _execution()))
+    second = asyncio.run(grader.grade(_sample(), _execution()))
+    assert first.status is GradeStatus.PASS
+    assert second.status is GradeStatus.PASS
