@@ -5,10 +5,16 @@ bad input, pages and iterates records correctly) and that the same dataset
 stored in different file formats -- JSONL, CSV, YAML -- decodes to identical
 data (plan Task 5)."""
 
+import json
+import os
+import threading
+import time
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
+from agentic_evalkit.datasets import local as local_mod
 from agentic_evalkit.datasets.local import LocalDatasetProvider
 from agentic_evalkit.errors import DatasetIntegrityError, DatasetSchemaMismatch
 from agentic_evalkit.models import DatasetRef, ResolvedDataset
@@ -345,3 +351,251 @@ async def test_healthcheck_reports_error_when_a_root_is_not_a_directory(tmp_path
     health = await provider.healthcheck()
     assert health.status == "error"
     assert health.error_code == "dataset_provider_unavailable"
+
+
+def _write_jsonl_rows(path: Path, count: int) -> None:
+    lines = [json.dumps({"id": f"row-{i}", "prompt": f"prompt-{i}"}) for i in range(count)]
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+@pytest.mark.asyncio
+async def test_resolve_then_preview_parses_once_and_hashes_only_slice(tmp_path: Path) -> None:
+    source = tmp_path / "items.jsonl"
+    _write_jsonl_rows(source, 50)
+    provider = LocalDatasetProvider(allowed_roots=(tmp_path,))
+
+    with (
+        patch.object(local_mod, "_decode_rows", wraps=local_mod._decode_rows) as decode_spy,
+        patch.object(
+            local_mod, "canonical_row_digest", wraps=local_mod.canonical_row_digest
+        ) as digest_spy,
+    ):
+        resolved = await provider.resolve(DatasetRef(provider="local", dataset_id=str(source)))
+        page = await provider.preview(resolved, offset=0, limit=5)
+
+    assert decode_spy.call_count == 1
+    assert digest_spy.call_count == 5
+    assert page.total_rows == 50
+    assert [record.row_id for record in page.records] == ["0", "1", "2", "3", "4"]
+    assert [record.data["id"] for record in page.records] == [f"row-{i}" for i in range(5)]
+
+
+@pytest.mark.asyncio
+async def test_resolve_then_iter_records_parses_once_and_hashes_only_limit(
+    tmp_path: Path,
+) -> None:
+    source = tmp_path / "items.jsonl"
+    _write_jsonl_rows(source, 50)
+    provider = LocalDatasetProvider(allowed_roots=(tmp_path,))
+
+    with (
+        patch.object(local_mod, "_decode_rows", wraps=local_mod._decode_rows) as decode_spy,
+        patch.object(
+            local_mod, "canonical_row_digest", wraps=local_mod.canonical_row_digest
+        ) as digest_spy,
+    ):
+        resolved = await provider.resolve(DatasetRef(provider="local", dataset_id=str(source)))
+        records = [record async for record in provider.iter_records(resolved, offset=3, limit=5)]
+
+    assert decode_spy.call_count == 1
+    assert digest_spy.call_count == 5
+    assert [record.row_id for record in records] == ["3", "4", "5", "6", "7"]
+
+
+@pytest.mark.asyncio
+async def test_iter_records_early_break_hashes_only_yielded_rows(tmp_path: Path) -> None:
+    source = tmp_path / "items.jsonl"
+    _write_jsonl_rows(source, 50)
+    provider = LocalDatasetProvider(allowed_roots=(tmp_path,))
+
+    with (
+        patch.object(local_mod, "_decode_rows", wraps=local_mod._decode_rows) as decode_spy,
+        patch.object(
+            local_mod, "canonical_row_digest", wraps=local_mod.canonical_row_digest
+        ) as digest_spy,
+    ):
+        resolved = await provider.resolve(DatasetRef(provider="local", dataset_id=str(source)))
+        collected = []
+        async for record in provider.iter_records(resolved, offset=0, limit=None):
+            collected.append(record)
+            if len(collected) == 4:
+                break
+
+    assert decode_spy.call_count == 1
+    assert digest_spy.call_count == 4
+    assert [record.row_id for record in collected] == ["0", "1", "2", "3"]
+
+
+@pytest.mark.asyncio
+async def test_same_length_rapid_edit_raises_integrity_error_for_preview_and_iter(
+    tmp_path: Path,
+) -> None:
+    source = tmp_path / "items.jsonl"
+    source.write_text('{"id":"aaa","prompt":"alpha"}\n', encoding="utf-8")
+    provider = LocalDatasetProvider(allowed_roots=(tmp_path,))
+    resolved = await provider.resolve(DatasetRef(provider="local", dataset_id=str(source)))
+
+    # Same byte length overwrite immediately after resolve (within the same clock tick).
+    stat_before = source.stat()
+    source.write_text('{"id":"bbb","prompt":"alpha"}\n', encoding="utf-8")
+    os.utime(source, ns=(stat_before.st_atime_ns, stat_before.st_mtime_ns))
+
+    with pytest.raises(DatasetIntegrityError, match="changed after resolution"):
+        await provider.preview(resolved, offset=0, limit=1)
+
+    with pytest.raises(DatasetIntegrityError, match="changed after resolution"):
+        async for _ in provider.iter_records(resolved, offset=0, limit=1):
+            pass
+
+
+@pytest.mark.asyncio
+async def test_aged_file_cache_hit_skips_file_rehash_and_reparse(tmp_path: Path) -> None:
+    source = tmp_path / "items.jsonl"
+    _write_jsonl_rows(source, 20)
+    past = time.time() - 2.0
+    os.utime(source, (past, past))
+    provider = LocalDatasetProvider(allowed_roots=(tmp_path,))
+
+    with (
+        patch.object(local_mod, "sha256_digest", wraps=local_mod.sha256_digest) as sha_spy,
+        patch.object(local_mod, "_decode_rows", wraps=local_mod._decode_rows) as decode_spy,
+    ):
+        resolved = await provider.resolve(DatasetRef(provider="local", dataset_id=str(source)))
+        page = await provider.preview(resolved, offset=0, limit=3)
+        records = [rec async for rec in provider.iter_records(resolved, offset=0, limit=3)]
+
+    assert sha_spy.call_count == 1
+    assert decode_spy.call_count == 1
+    assert len(page.records) == 3
+    assert len(records) == 3
+
+
+@pytest.mark.asyncio
+async def test_future_mtime_retriggers_digest_verification_without_reparsing(
+    tmp_path: Path,
+) -> None:
+    source = tmp_path / "items.jsonl"
+    _write_jsonl_rows(source, 5)
+    future = time.time() + 60.0
+    os.utime(source, (future, future))
+    provider = LocalDatasetProvider(allowed_roots=(tmp_path,))
+
+    with (
+        patch.object(local_mod, "sha256_digest", wraps=local_mod.sha256_digest) as sha_spy,
+        patch.object(local_mod, "_decode_rows", wraps=local_mod._decode_rows) as decode_spy,
+    ):
+        resolved = await provider.resolve(DatasetRef(provider="local", dataset_id=str(source)))
+        page = await provider.preview(resolved, offset=0, limit=2)
+
+    assert sha_spy.call_count == 2
+    assert decode_spy.call_count == 1
+    assert len(page.records) == 2
+
+
+@pytest.mark.asyncio
+async def test_external_resolved_dataset_without_prior_resolve_on_provider(
+    tmp_path: Path,
+) -> None:
+    source = tmp_path / "items.jsonl"
+    _write_jsonl_rows(source, 6)
+    past = time.time() - 2.0
+    os.utime(source, (past, past))
+
+    provider_a = LocalDatasetProvider(allowed_roots=(tmp_path,))
+    resolved = await provider_a.resolve(DatasetRef(provider="local", dataset_id=str(source)))
+
+    # A fresh provider instance has an empty cache and must still load and verify.
+    provider_b = LocalDatasetProvider(allowed_roots=(tmp_path,))
+    with patch.object(local_mod, "_decode_rows", wraps=local_mod._decode_rows) as decode_spy:
+        page = await provider_b.preview(resolved, offset=1, limit=2)
+        records = [rec async for rec in provider_b.iter_records(resolved, offset=1, limit=2)]
+
+    assert decode_spy.call_count == 1
+    assert [r.row_id for r in page.records] == ["1", "2"]
+    assert [r.row_id for r in records] == ["1", "2"]
+
+
+@pytest.mark.asyncio
+async def test_lru_cache_evicts_least_recently_used_entry(tmp_path: Path) -> None:
+    past = time.time() - 2.0
+    files = {}
+    for name in ("a", "b", "c"):
+        path = tmp_path / f"{name}.jsonl"
+        _write_jsonl_rows(path, 3)
+        os.utime(path, (past, past))
+        files[name] = path
+
+    provider = LocalDatasetProvider(allowed_roots=(tmp_path,), max_cache_entries=2)
+    resolved_a = await provider.resolve(DatasetRef(provider="local", dataset_id=str(files["a"])))
+    resolved_b = await provider.resolve(DatasetRef(provider="local", dataset_id=str(files["b"])))
+
+    # Access A so B becomes the least-recently-used entry.
+    await provider.preview(resolved_a, offset=0, limit=1)
+    # Resolving C evicts B while retaining A and C.
+    resolved_c = await provider.resolve(DatasetRef(provider="local", dataset_id=str(files["c"])))
+
+    with patch.object(local_mod, "_decode_rows", wraps=local_mod._decode_rows) as decode_spy:
+        await provider.preview(resolved_a, offset=0, limit=1)
+        await provider.preview(resolved_c, offset=0, limit=1)
+        assert decode_spy.call_count == 0
+        await provider.preview(resolved_b, offset=0, limit=1)
+        assert decode_spy.call_count == 1
+
+
+@pytest.mark.asyncio
+async def test_cache_disabled_and_invalid_max_cache_entries(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="non-negative"):
+        LocalDatasetProvider(allowed_roots=(tmp_path,), max_cache_entries=-1)
+
+    source = tmp_path / "items.jsonl"
+    _write_jsonl_rows(source, 4)
+    past = time.time() - 2.0
+    os.utime(source, (past, past))
+
+    provider = LocalDatasetProvider(allowed_roots=(tmp_path,), max_cache_entries=0)
+    with patch.object(local_mod, "_decode_rows", wraps=local_mod._decode_rows) as decode_spy:
+        resolved = await provider.resolve(DatasetRef(provider="local", dataset_id=str(source)))
+        await provider.preview(resolved, offset=0, limit=2)
+
+    assert decode_spy.call_count == 2
+
+
+@pytest.mark.asyncio
+async def test_provider_offloads_filesystem_and_decode_work_to_worker_threads(
+    tmp_path: Path,
+) -> None:
+    source = tmp_path / "items.jsonl"
+    _write_jsonl_rows(source, 10)
+    provider = LocalDatasetProvider(allowed_roots=(tmp_path,))
+    loop_thread_id = threading.get_ident()
+    observed_threads: dict[str, int] = {}
+
+    orig_resolve_sync = provider._resolve_sync
+    orig_load_rows_sync = provider._load_rows_sync
+    orig_check_health = provider._check_health
+
+    def spy_resolve(ref: DatasetRef) -> ResolvedDataset:
+        observed_threads["resolve"] = threading.get_ident()
+        return orig_resolve_sync(ref)
+
+    def spy_load(dataset: ResolvedDataset):
+        observed_threads[f"load_{len(observed_threads)}"] = threading.get_ident()
+        return orig_load_rows_sync(dataset)
+
+    def spy_health():
+        observed_threads["healthcheck"] = threading.get_ident()
+        return orig_check_health()
+
+    with (
+        patch.object(provider, "_resolve_sync", side_effect=spy_resolve),
+        patch.object(provider, "_load_rows_sync", side_effect=spy_load),
+        patch.object(provider, "_check_health", side_effect=spy_health),
+    ):
+        resolved = await provider.resolve(DatasetRef(provider="local", dataset_id=str(source)))
+        await provider.preview(resolved, offset=0, limit=2)
+        _ = [rec async for rec in provider.iter_records(resolved, offset=0, limit=2)]
+        health = await provider.healthcheck()
+
+    assert health.status == "ok"
+    assert set(observed_threads) == {"resolve", "load_1", "load_2", "healthcheck"}
+    assert all(tid != loop_thread_id for tid in observed_threads.values())

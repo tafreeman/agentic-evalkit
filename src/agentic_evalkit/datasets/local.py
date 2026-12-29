@@ -19,9 +19,15 @@ code.
 
 from __future__ import annotations
 
+import asyncio
 import csv
 import io
 import json
+import os
+import threading
+import time
+from collections import OrderedDict
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
@@ -45,6 +51,41 @@ if TYPE_CHECKING:
     from pydantic import JsonValue
 
 _SUPPORTED_SUFFIXES: Final[frozenset[str]] = frozenset({".json", ".jsonl", ".csv", ".yaml", ".yml"})
+_DEFAULT_MAX_CACHE_ENTRIES: Final[int] = 32
+# 50 ms covers Linux coarse filesystem clock ticks (1-10 ms) and Windows NTFS ticks (~15.6 ms)
+# so rapid same-length overwrites within a single clock tick still trigger digest re-verification.
+_SAME_TICK_WINDOW_NS: Final[int] = 50_000_000
+
+
+@dataclass(frozen=True, slots=True)
+class _FileStatSignature:
+    st_mtime_ns: int
+    st_size: int
+    st_ino: int
+
+
+@dataclass(frozen=True, slots=True)
+class _CachedDataset:
+    revision: str
+    stat: _FileStatSignature
+    cached_at_ns: int
+    rows: tuple[dict[str, JsonValue], ...]
+
+
+def _stat_signature(stat_result: os.stat_result) -> _FileStatSignature:
+    return _FileStatSignature(
+        st_mtime_ns=stat_result.st_mtime_ns,
+        st_size=stat_result.st_size,
+        st_ino=stat_result.st_ino,
+    )
+
+
+def _is_same_tick_risk(*, stat_mtime_ns: int, cached_at_ns: int, now_ns: int) -> bool:
+    if stat_mtime_ns > now_ns or stat_mtime_ns > cached_at_ns:
+        return True
+    return (cached_at_ns - stat_mtime_ns) < _SAME_TICK_WINDOW_NS or (
+        now_ns - stat_mtime_ns
+    ) < _SAME_TICK_WINDOW_NS
 
 
 def _canonical_digest(row: dict[str, JsonValue]) -> str:
@@ -168,18 +209,15 @@ def _decode_rows(raw: bytes, *, path: Path) -> list[dict[str, JsonValue]]:
     return rows
 
 
-def _rows_to_records(rows: list[dict[str, JsonValue]]) -> tuple[SourceRecord, ...]:
-    return tuple(
-        SourceRecord(row_id=str(i), data=row, digest=_canonical_digest(row))
-        for i, row in enumerate(rows)
-    )
+def _make_record(index: int, row: dict[str, JsonValue]) -> SourceRecord:
+    return SourceRecord(row_id=str(index), data=row, digest=_canonical_digest(row))
 
 
 class LocalDatasetProvider:
     """Dataset provider for local JSON/JSONL/CSV/YAML files (design §6.1).
 
     Every method in this class only reads from the local filesystem (e.g.
-    ``Path.read_bytes``, checking whether a directory exists) -- nothing in
+    ``Path.open``, checking whether a directory exists) -- nothing in
     this class ever makes a network call. The class-level flag
     ``requires_network = False`` records that fact so other code can rely on
     it (ADR-0010 is the design decision that introduced this flag). Because
@@ -192,8 +230,36 @@ class LocalDatasetProvider:
     api_version: Final[str] = "1"
     requires_network: Final[bool] = False
 
-    def __init__(self, allowed_roots: tuple[Path, ...]) -> None:
+    def __init__(
+        self,
+        allowed_roots: tuple[Path, ...],
+        *,
+        max_cache_entries: int = _DEFAULT_MAX_CACHE_ENTRIES,
+    ) -> None:
+        if max_cache_entries < 0:
+            raise ValueError("max_cache_entries must be non-negative")
         self._allowed_roots: tuple[Path, ...] = tuple(root.resolve() for root in allowed_roots)
+        self._max_cache_entries: int = max_cache_entries
+        self._cache: OrderedDict[str, _CachedDataset] = OrderedDict()
+        self._cache_lock = threading.Lock()
+
+    def _cache_get(self, key: str) -> _CachedDataset | None:
+        if self._max_cache_entries == 0:
+            return None
+        with self._cache_lock:
+            entry = self._cache.get(key)
+            if entry is not None:
+                self._cache.move_to_end(key)
+            return entry
+
+    def _cache_put(self, key: str, entry: _CachedDataset) -> None:
+        if self._max_cache_entries == 0:
+            return
+        with self._cache_lock:
+            self._cache[key] = entry
+            self._cache.move_to_end(key)
+            while len(self._cache) > self._max_cache_entries:
+                self._cache.popitem(last=False)
 
     def _resolve_and_validate_path(self, dataset_id: str) -> Path:
         path = Path(dataset_id).resolve()
@@ -206,6 +272,32 @@ class LocalDatasetProvider:
         if not path.is_file():
             raise ValueError(f"path {path} does not exist")
         return path
+
+    def _resolve_sync(self, ref: DatasetRef) -> ResolvedDataset:
+        path = self._resolve_and_validate_path(ref.dataset_id)
+        with path.open("rb") as fh:
+            stat_result = os.fstat(fh.fileno())
+            raw = fh.read()
+        cached_at_ns = time.time_ns()
+        revision = sha256_digest(raw)
+        rows = tuple(_decode_rows(raw, path=path))
+        self._cache_put(
+            str(path),
+            _CachedDataset(
+                revision=revision,
+                stat=_stat_signature(stat_result),
+                cached_at_ns=cached_at_ns,
+                rows=rows,
+            ),
+        )
+        return ResolvedDataset(
+            dataset_id=str(path),
+            revision=revision,
+            config=ref.config,
+            split=ref.split,
+            selected_files=(str(path),),
+            row_count=len(rows),
+        )
 
     async def search(
         self,
@@ -221,37 +313,26 @@ class LocalDatasetProvider:
         return SearchPage(hits=(), cursor=None, total_hits=0)
 
     async def resolve(self, ref: DatasetRef) -> ResolvedDataset:
-        path = self._resolve_and_validate_path(ref.dataset_id)
-        raw = path.read_bytes()
-        revision = sha256_digest(raw)
-        rows = _decode_rows(raw, path=path)
-        return ResolvedDataset(
-            dataset_id=str(path),
-            revision=revision,
-            config=ref.config,
-            split=ref.split,
-            selected_files=(str(path),),
-            row_count=len(rows),
-        )
+        return await asyncio.to_thread(self._resolve_sync, ref)
 
     async def preview(
         self, dataset: ResolvedDataset, *, offset: int = 0, limit: int = 10
     ) -> SamplePage:
-        rows = self._load_rows(dataset)
-        records = _rows_to_records(rows)
-        page = records[offset : offset + limit]
-        return SamplePage(records=page, offset=offset, total_rows=len(records))
+        rows = await self._load_rows(dataset)
+        start, stop, step = slice(offset, offset + limit).indices(len(rows))
+        page = tuple(_make_record(index, rows[index]) for index in range(start, stop, step))
+        return SamplePage(records=page, offset=offset, total_rows=len(rows))
 
     async def iter_records(
         self, dataset: ResolvedDataset, *, offset: int = 0, limit: int | None = None
     ) -> AsyncIterator[SourceRecord]:
-        rows = self._load_rows(dataset)
-        records = _rows_to_records(rows)
-        end = len(records) if limit is None else offset + limit
-        for record in records[offset:end]:
-            yield record
+        rows = await self._load_rows(dataset)
+        end = len(rows) if limit is None else offset + limit
+        start, stop, step = slice(offset, end).indices(len(rows))
+        for index in range(start, stop, step):
+            yield _make_record(index, rows[index])
 
-    async def healthcheck(self) -> ProviderHealth:
+    def _check_health(self) -> ProviderHealth:
         for root in self._allowed_roots:
             if not root.exists() or not _is_readable(root):
                 return ProviderHealth(
@@ -263,21 +344,59 @@ class LocalDatasetProvider:
             status="ok", capabilities=("search", "resolve", "preview", "iter_records")
         )
 
-    def _load_rows(self, dataset: ResolvedDataset) -> list[dict[str, JsonValue]]:
+    async def healthcheck(self) -> ProviderHealth:
+        return await asyncio.to_thread(self._check_health)
+
+    async def _load_rows(self, dataset: ResolvedDataset) -> tuple[dict[str, JsonValue], ...]:
+        return await asyncio.to_thread(self._load_rows_sync, dataset)
+
+    def _load_rows_sync(self, dataset: ResolvedDataset) -> tuple[dict[str, JsonValue], ...]:
         if not dataset.selected_files:
             raise DatasetSchemaMismatch(
                 message="resolved local dataset has no selected file",
                 context={"dataset_id": dataset.dataset_id},
             )
         path = Path(dataset.selected_files[0])
-        raw = path.read_bytes()
+        cache_key = str(path)
+        entry = self._cache_get(cache_key)
+        current_stat = _stat_signature(path.stat())
+        now_ns = time.time_ns()
+        if (
+            entry is not None
+            and entry.revision == dataset.revision
+            and entry.stat == current_stat
+            and not _is_same_tick_risk(
+                stat_mtime_ns=current_stat.st_mtime_ns,
+                cached_at_ns=entry.cached_at_ns,
+                now_ns=now_ns,
+            )
+        ):
+            return entry.rows
+
+        with path.open("rb") as fh:
+            stat_result = os.fstat(fh.fileno())
+            raw = fh.read()
         actual_revision = sha256_digest(raw)
         if actual_revision != dataset.revision:
             raise DatasetIntegrityError(
                 message="local dataset changed after resolution; resolve it again before running",
                 context={"expected": dataset.revision, "actual": actual_revision},
             )
-        return _decode_rows(raw, path=path)
+        verified_at_ns = time.time_ns()
+        if entry is not None and entry.revision == actual_revision:
+            rows = entry.rows
+        else:
+            rows = tuple(_decode_rows(raw, path=path))
+        self._cache_put(
+            cache_key,
+            _CachedDataset(
+                revision=actual_revision,
+                stat=_stat_signature(stat_result),
+                cached_at_ns=verified_at_ns,
+                rows=rows,
+            ),
+        )
+        return rows
 
 
 def _is_readable(root: Path) -> bool:
