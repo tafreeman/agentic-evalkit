@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from agentic_evalkit.models import EvalRunResult
+from agentic_evalkit.models import EvalRunResult, RunHaltReason, RunLimitKind
 from agentic_evalkit.reporters import MarkdownReporter
 from agentic_evalkit.stats import build_report_aggregates, pass_at_k, wilson_interval
 
@@ -214,3 +214,23 @@ def test_markdown_renders_placeholder_cells_for_minimal_aggregates(
     content = md_path.read_text(encoding="utf-8")
     assert "## Aggregates" in content
     assert "| Pass rate | -/- | - | - |" in content
+
+
+def test_markdown_says_when_a_limit_stopped_the_run(
+    tmp_path: Path, pass_error_timeout_and_provenance_run: EvalRunResult
+) -> None:
+    run = pass_error_timeout_and_provenance_run
+    halted = run.model_copy(
+        update={
+            "halt_reason": RunHaltReason(
+                limit_kind=RunLimitKind.COST, threshold=5.0, observed=5.2, skipped_attempts=7
+            )
+        }
+    )
+    reporter = MarkdownReporter()
+
+    content = reporter.write(halted, tmp_path / "halted.md").read_text(encoding="utf-8")
+    complete = reporter.write(run, tmp_path / "run.md").read_text(encoding="utf-8")
+
+    assert "The cost limit of 5.0 was reached at 5.2, and 7 attempts did not run." in content
+    assert "Stopped early" not in complete

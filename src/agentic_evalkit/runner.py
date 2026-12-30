@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import warnings
 from collections.abc import AsyncIterator, Callable, Mapping
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
@@ -47,6 +48,7 @@ from agentic_evalkit.events import (
     RunCompleted,
     RunEvent,
     RunFailed,
+    RunLimitReached,
     RunStarted,
     SampleCompleted,
     SampleStarted,
@@ -63,6 +65,9 @@ from agentic_evalkit.models import (
     GradeStatus,
     NormalizedExecutionResult,
     ResolvedDataset,
+    RunHaltReason,
+    RunLimitKind,
+    RunLimits,
     RunSummary,
     SampleResult,
     SourceRecord,
@@ -145,6 +150,189 @@ def _default_id_factory() -> str:
     return uuid4().hex
 
 
+def _is_operational_error(result: SampleResult) -> bool:
+    """Return whether ``result`` represents an operational execution or grader error."""
+    if result.execution.status in (
+        ExecutionStatus.ERROR,
+        ExecutionStatus.FAILED,
+        ExecutionStatus.TIMEOUT,
+        ExecutionStatus.CANCELLED,
+    ):
+        return True
+    return result.grade is not None and result.grade.status is GradeStatus.ERROR
+
+
+class RunLimitController:
+    """Tracks run-level cost, token, wall-time, and operational-error limits.
+
+    Evaluated cooperatively inside :meth:`EvalRunner._execute_all`: once a
+    limit is reached, a one-way stop latch fires and emits a single
+    :class:`~agentic_evalkit.events.RunLimitReached` event. Unstarted attempts
+    are skipped before ``checkpoint.start_async`` or ``_execute_and_grade``,
+    while already in-flight attempts finish normally and persist to the
+    checkpoint.
+    """
+
+    def __init__(
+        self,
+        *,
+        run_id: str,
+        limits: RunLimits,
+        total_attempts: int,
+        started_at: datetime,
+        clock: ClockFactory,
+    ) -> None:
+        self._run_id = run_id
+        self._limits = limits
+        self._total_attempts = total_attempts
+        self._started_at = started_at
+        self._clock = clock
+        self._total_cost_usd: float = 0.0
+        self._total_tokens: int = 0
+        self._operational_errors: int = 0
+        self._skipped_attempts: int = 0
+        self._warned_missing_cost: bool = False
+        self._warned_missing_tokens: bool = False
+        self._reached_event: RunLimitReached | None = None
+
+    @property
+    def is_halted(self) -> bool:
+        """Return whether the stop latch has fired."""
+        return self._reached_event is not None
+
+    def seed_completed(self, result: SampleResult) -> None:
+        """Seed counters from an already-completed checkpointed attempt."""
+        self._accumulate(result)
+
+    def check_before_start(self) -> tuple[bool, RunLimitReached | None]:
+        """Check whether an unstarted attempt should be skipped.
+
+        Returns ``(halted, newly_emitted_event)``. ``newly_emitted_event`` is
+        non-``None`` only on the first transition into the halted state.
+        """
+        if self._reached_event is not None:
+            return (True, None)
+        event = self._evaluate_limits()
+        if event is not None:
+            return (True, event)
+        return (False, None)
+
+    def record_attempt(self, result: SampleResult) -> RunLimitReached | None:
+        """Record one completed attempt and return ``RunLimitReached`` on first breach."""
+        self._accumulate(result)
+        if self._reached_event is not None:
+            return None
+        return self._evaluate_limits()
+
+    def note_skipped(self) -> None:
+        """Count one unstarted attempt skipped after the stop latch fired."""
+        self._skipped_attempts += 1
+
+    def halt_reason(self) -> RunHaltReason | None:
+        """Return the structured halt reason if a limit tripped, else ``None``."""
+        if self._reached_event is None:
+            return None
+        return RunHaltReason(
+            limit_kind=self._reached_event.limit_kind,
+            threshold=self._reached_event.threshold,
+            observed=self._reached_event.observed,
+            skipped_attempts=self._skipped_attempts,
+        )
+
+    def _accumulate(self, result: SampleResult) -> None:
+        execution = result.execution
+        if self._limits.cost_limit_usd is not None and execution.cost_usd is None:
+            if not self._warned_missing_cost:
+                self._warned_missing_cost = True
+                warnings.warn(
+                    "cost_limit_usd is set, but target omitted cost_usd; "
+                    "treating omitted cost as 0.0",
+                    UserWarning,
+                    stacklevel=3,
+                )
+        elif execution.cost_usd is not None:
+            self._total_cost_usd += execution.cost_usd
+
+        if (
+            self._limits.token_limit is not None
+            and execution.input_tokens is None
+            and execution.output_tokens is None
+        ):
+            if not self._warned_missing_tokens:
+                self._warned_missing_tokens = True
+                warnings.warn(
+                    "token_limit is set, but target omitted input_tokens and output_tokens; "
+                    "treating omitted tokens as 0",
+                    UserWarning,
+                    stacklevel=3,
+                )
+        else:
+            self._total_tokens += (execution.input_tokens or 0) + (execution.output_tokens or 0)
+
+        if _is_operational_error(result):
+            self._operational_errors += 1
+
+    def _evaluate_limits(self) -> RunLimitReached | None:
+        if (
+            self._limits.cost_limit_usd is not None
+            and self._total_cost_usd >= self._limits.cost_limit_usd
+        ):
+            return self._trip(
+                limit_kind=RunLimitKind.COST,
+                threshold=self._limits.cost_limit_usd,
+                observed=self._total_cost_usd,
+            )
+        if self._limits.token_limit is not None and self._total_tokens >= self._limits.token_limit:
+            return self._trip(
+                limit_kind=RunLimitKind.TOKENS,
+                threshold=self._limits.token_limit,
+                observed=self._total_tokens,
+            )
+        if self._limits.time_limit_seconds is not None:
+            elapsed = (self._clock() - self._started_at).total_seconds()
+            if elapsed >= self._limits.time_limit_seconds:
+                return self._trip(
+                    limit_kind=RunLimitKind.TIME,
+                    threshold=self._limits.time_limit_seconds,
+                    observed=elapsed,
+                )
+        fail_on_error = self._limits.fail_on_error
+        if fail_on_error is not None:
+            if isinstance(fail_on_error, int):
+                if self._operational_errors >= fail_on_error:
+                    return self._trip(
+                        limit_kind=RunLimitKind.ERROR_COUNT,
+                        threshold=fail_on_error,
+                        observed=self._operational_errors,
+                    )
+            elif self._total_attempts > 0:
+                error_rate = self._operational_errors / self._total_attempts
+                if error_rate >= fail_on_error:
+                    return self._trip(
+                        limit_kind=RunLimitKind.ERROR_RATE,
+                        threshold=fail_on_error,
+                        observed=error_rate,
+                    )
+        return None
+
+    def _trip(
+        self,
+        *,
+        limit_kind: RunLimitKind,
+        threshold: int | float,
+        observed: int | float,
+    ) -> RunLimitReached:
+        event = RunLimitReached(
+            run_id=self._run_id,
+            limit_kind=limit_kind,
+            threshold=threshold,
+            observed=observed,
+            reached_at=self._clock(),
+        )
+        self._reached_event = event
+        return event
+
+
 class EvalRunner:
     """Runs one manifest through resolve -> prepare -> execute -> grade, end to end.
 
@@ -218,6 +406,7 @@ class EvalRunner:
         event_sink: EventSink | None = None,
         *,
         checkpoint: RunCheckpoint | None = None,
+        limits: RunLimits | None = None,
     ) -> EvalRunResult:
         """Run everything ``manifest`` describes and return the full, provenance-carrying result.
 
@@ -286,7 +475,9 @@ class EvalRunner:
                 )
             if checkpoint is not None:
                 await checkpoint.begin_async(manifest, resolved_dataset, samples)
-            sample_results = await self._execute_all(run_id, manifest, samples, sink, checkpoint)
+            sample_results, halt_reason = await self._execute_all(
+                run_id, manifest, samples, sink, checkpoint, limits=limits
+            )
 
             summary = _summarize(sample_results)
             finished_at = self._clock()
@@ -306,6 +497,7 @@ class EvalRunner:
             summary=summary,
             started_at=started_at,
             finished_at=finished_at,
+            halt_reason=halt_reason,
         )
 
     def _emit_run_failed(self, sink: EventSink, *, run_id: str, error: BaseException) -> None:
@@ -462,7 +654,9 @@ class EvalRunner:
         samples: tuple[EvalSample, ...],
         sink: EventSink,
         checkpoint: RunCheckpoint | None = None,
-    ) -> list[SampleResult]:
+        *,
+        limits: RunLimits | None = None,
+    ) -> tuple[list[SampleResult], RunHaltReason | None]:
         """Run every sample/attempt with a cap on how many run at once, in a predictable order.
 
         (Requirements 5, 9, 10, 11.)
@@ -492,12 +686,32 @@ class EvalRunner:
         ]
         results: list[SampleResult | None] = [None] * len(attempt_plan)
         completed = await checkpoint.completed_async() if checkpoint is not None else {}
+        controller: RunLimitController | None = None
+        if limits is not None and limits.is_active:
+            controller = RunLimitController(
+                run_id=run_id,
+                limits=limits,
+                total_attempts=len(attempt_plan),
+                started_at=self._clock(),
+                clock=self._clock,
+            )
+            for sample, attempt in attempt_plan:
+                prior = completed.get((sample.sample_id, attempt))
+                if prior is not None:
+                    controller.seed_completed(prior)
 
         async def _run_one(index: int, sample: EvalSample, attempt: int) -> None:
             async with semaphore:
                 if (sample.sample_id, attempt) in completed:
                     results[index] = completed[sample.sample_id, attempt]
                     return
+                if controller is not None:
+                    halted, limit_event = controller.check_before_start()
+                    if limit_event is not None:
+                        sink(limit_event)
+                    if halted:
+                        controller.note_skipped()
+                        return
                 if checkpoint is not None:
                     await checkpoint.start_async(sample.sample_id, attempt)
                 result = await self._execute_and_grade(
@@ -513,12 +727,18 @@ class EvalRunner:
                 results[index] = result
                 if checkpoint is not None:
                     await checkpoint.save_async(result)
+                if controller is not None:
+                    limit_event = controller.record_attempt(result)
+                    if limit_event is not None:
+                        sink(limit_event)
 
         async with asyncio.TaskGroup() as group:
             for index, (sample, attempt) in enumerate(attempt_plan):
                 group.create_task(_run_one(index, sample, attempt))
 
-        return [result for result in results if result is not None]
+        completed_results = [result for result in results if result is not None]
+        halt_reason = controller.halt_reason() if controller is not None else None
+        return (completed_results, halt_reason)
 
     async def _execute_and_grade(
         self,
@@ -1144,4 +1364,4 @@ def _noop_sink(_event: RunEvent) -> None:
     """Default event sink used when the caller does not pass one."""
 
 
-__all__ = ["Adapter", "EvalRunner", "EventSink"]
+__all__ = ["Adapter", "EvalRunner", "EventSink", "RunLimitController"]

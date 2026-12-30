@@ -47,11 +47,12 @@ from agentic_evalkit.events import (
     RunCompleted,
     RunEvent,
     RunFailed,
+    RunLimitReached,
     RunStarted,
     SampleCompleted,
     SampleStarted,
 )
-from agentic_evalkit.models import ExecutionStatus, GradeStatus
+from agentic_evalkit.models import ExecutionStatus, GradeStatus, RunLimitKind
 from agentic_evalkit.runner import _noop_sink
 
 if TYPE_CHECKING:
@@ -100,6 +101,16 @@ def _sample_completed() -> SampleCompleted:
     return SampleCompleted(run_id="run-1", sample_id="s0", attempt=1, completed_at=_NOW)
 
 
+def _run_limit_reached() -> RunLimitReached:
+    return RunLimitReached(
+        run_id="run-1",
+        limit_kind=RunLimitKind.COST,
+        threshold=5.0,
+        observed=5.25,
+        reached_at=_NOW,
+    )
+
+
 def _run_completed() -> RunCompleted:
     return RunCompleted(run_id="run-1", total_samples=2, finished_at=_NOW)
 
@@ -120,6 +131,7 @@ _EVENT_FACTORIES: dict[type[FrozenModel], Callable[[], RunEvent]] = {
     ExecutionCompleted: _execution_completed,
     GradeCompleted: _grade_completed,
     SampleCompleted: _sample_completed,
+    RunLimitReached: _run_limit_reached,
     RunCompleted: _run_completed,
     RunFailed: _run_failed,
 }
@@ -130,7 +142,7 @@ _EVENT_FACTORIES: dict[type[FrozenModel], Callable[[], RunEvent]] = {
 #: inline a raw output payload, an HTTP request header, or a secret --
 #: anything large or sensitive has to be referenced by its digest (hash)
 #: elsewhere instead.
-_WIRE_SAFE_FIELD_TYPES = (str, int, float, datetime, ExecutionStatus, GradeStatus)
+_WIRE_SAFE_FIELD_TYPES = (str, int, float, datetime, ExecutionStatus, GradeStatus, RunLimitKind)
 
 
 def _annotation_member_types(annotation: object) -> tuple[object, ...]:
