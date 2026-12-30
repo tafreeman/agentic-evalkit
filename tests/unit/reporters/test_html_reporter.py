@@ -342,3 +342,22 @@ def test_html_comparison_report_is_self_contained_deterministic_and_escapes_xss(
     assert "<script>window.__diff_xss=1</script>" not in visible_body
     assert "&lt;script&gt;window.__diff_xss=1&lt;/script&gt;" in visible_body
     assert "<\\/script>" in embedded
+
+
+def test_html_templates_extend_shared_base_template() -> None:
+    from agentic_evalkit.reporters.html import _build_environment
+
+    env = _build_environment()
+    assert env.loader is not None
+    base_source, _, _ = env.loader.get_source(env, "_base_report.html.j2")
+    assert "{% block extra_styles %}" in base_source
+    assert "{% block report_script %}" in base_source
+    assert "function wireReportTable(" in base_source
+
+    for name in ("report.html.j2", "compare_report.html.j2"):
+        source, _, _ = env.loader.get_source(env, name)
+        assert '{% extends "_base_report.html.j2" %}' in source
+        assert "function safeStringify(" not in source
+        assert "function formatOutputText(" not in source
+        assert "function codeBlock(" not in source
+        assert "function parseNumeric(" not in source
