@@ -13,7 +13,7 @@ from agentic_evalkit.redaction import (
     redact_text,
 )
 from agentic_evalkit.reporters.base import Reporter
-from agentic_evalkit.reporters.html import HtmlReporter
+from agentic_evalkit.reporters.html import HtmlComparisonReporter, HtmlReporter
 from agentic_evalkit.reporters.json import JsonReporter
 from agentic_evalkit.reporters.jsonl import JsonlReporter
 from agentic_evalkit.reporters.junit import JunitReporter
@@ -60,6 +60,7 @@ __all__ = [
     "DEFAULT_REDACTION_POLICY",
     "REDACTION_ROUTED_FORMATS",
     "REPORTER_FORMATS",
+    "HtmlComparisonReporter",
     "HtmlReporter",
     "JsonReporter",
     "JsonlReporter",

@@ -753,3 +753,94 @@ def test_single_sample_with_mixed_attempts_has_a_nonzero_interval() -> None:
     assert result.sample_count == 1
     assert result.upper_percentile > result.lower_percentile
     assert result.lower_percentile <= result.estimate <= result.upper_percentile
+
+
+# --- Per-sample diff builder ------------------------------------------------
+
+
+def test_build_sample_diffs_classifies_all_transitions_and_deltas() -> None:
+    from agentic_evalkit.stats.compare import DiffTransition, build_sample_diffs
+
+    def _rich_sample(
+        sample_id: str,
+        *,
+        attempt: int = 1,
+        passed: bool | None,
+        score: float | None = None,
+        latency_ms: float | None = None,
+        cost_usd: float | None = None,
+    ) -> SampleResult:
+        status = ExecutionStatus.COMPLETED if passed is not None else ExecutionStatus.ERROR
+        execution = _execution(sample_id, attempt=attempt, status=status).model_copy(
+            update={"latency_ms": latency_ms, "cost_usd": cost_usd}
+        )
+        grade = (
+            _grade(
+                sample_id,
+                status=GradeStatus.PASS if passed else GradeStatus.FAIL,
+                score=score if score is not None else (1.0 if passed else 0.0),
+            )
+            if passed is not None
+            else None
+        )
+        return SampleResult(sample=_sample(sample_id), execution=execution, grade=grade)
+
+    left = _run(
+        run_id="left",
+        samples=(
+            _rich_sample("s-reg", passed=True, score=1.0, latency_ms=100.0, cost_usd=0.002),
+            _rich_sample("s-imp", passed=False, score=0.0, latency_ms=200.0, cost_usd=0.004),
+            _rich_sample("s-same", passed=True, score=1.0, latency_ms=150.0, cost_usd=0.003),
+            _rich_sample("s-left-only", passed=None, latency_ms=50.0),
+        ),
+    )
+    right = _run(
+        run_id="right",
+        samples=(
+            _rich_sample("s-reg", passed=False, score=0.0, latency_ms=250.0, cost_usd=0.005),
+            _rich_sample("s-imp", passed=True, score=1.0, latency_ms=180.0, cost_usd=0.003),
+            _rich_sample("s-same", passed=True, score=1.0, latency_ms=None, cost_usd=None),
+            _rich_sample("s-right-only", passed=True, score=1.0, latency_ms=90.0),
+        ),
+    )
+
+    summary = build_sample_diffs(left, right)
+    assert summary.regressions == 1
+    assert summary.improvements == 1
+    assert summary.unchanged == 1
+    assert summary.left_only == 1
+    assert summary.right_only == 1
+    assert summary.unpaired == 2
+    assert [e.sample_id for e in summary.entries] == [
+        "s-imp",
+        "s-left-only",
+        "s-reg",
+        "s-right-only",
+        "s-same",
+    ]
+
+    by_id = {e.sample_id: e for e in summary.entries}
+    assert by_id["s-reg"].transition is DiffTransition.REGRESSION
+    assert by_id["s-reg"].left_outcome == "pass"
+    assert by_id["s-reg"].right_outcome == "fail"
+    assert by_id["s-reg"].score_delta == pytest.approx(-1.0)
+    assert by_id["s-reg"].latency_delta_ms == pytest.approx(150.0)
+    assert by_id["s-reg"].cost_delta_usd == pytest.approx(0.003)
+
+    assert by_id["s-imp"].transition is DiffTransition.IMPROVEMENT
+    assert by_id["s-imp"].score_delta == pytest.approx(1.0)
+    assert by_id["s-imp"].latency_delta_ms == pytest.approx(-20.0)
+
+    assert by_id["s-same"].transition is DiffTransition.UNCHANGED
+    assert by_id["s-same"].latency_delta_ms is None
+    assert by_id["s-same"].cost_delta_usd is None
+
+    assert by_id["s-left-only"].transition is DiffTransition.LEFT_ONLY
+    assert by_id["s-left-only"].left_outcome == "error"
+    assert by_id["s-left-only"].right_outcome is None
+    assert by_id["s-left-only"].left_score is None
+
+    assert by_id["s-right-only"].transition is DiffTransition.RIGHT_ONLY
+    assert by_id["s-right-only"].left_outcome is None
+    assert by_id["s-right-only"].right_outcome == "pass"
+    assert by_id["s-right-only"].right_score == 1.0
