@@ -202,7 +202,7 @@ def test_cli_cost_limit_overrides_manifest_and_resumes_checkpoint(
     )
 
     metered_first = _MeteredTarget(cost_usd=2.5)
-    monkeypatch.setattr(cli_runs, "_build_target", lambda _cfg: metered_first)
+    monkeypatch.setattr(cli_runs, "_build_target", lambda _cfg, **_kwargs: metered_first)
 
     # CLI --cost-limit 5.0 overrides manifest cost_limit_usd=100.0.
     first = runner.invoke(
@@ -225,7 +225,7 @@ def test_cli_cost_limit_overrides_manifest_and_resumes_checkpoint(
 
     # Resume with higher --cost-limit 15.0 without --retry-interrupted.
     metered_second = _MeteredTarget(cost_usd=2.5)
-    monkeypatch.setattr(cli_runs, "_build_target", lambda _cfg: metered_second)
+    monkeypatch.setattr(cli_runs, "_build_target", lambda _cfg, **_kwargs: metered_second)
     resumed = runner.invoke(
         app,
         [
