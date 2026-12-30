@@ -1745,3 +1745,30 @@ def test_init_rejects_invalid_or_conflicting_flags_without_writing_disk(
     assert result.exit_code == 2, result.stdout
     assert "manifest_validation_error" in result.stdout
     assert list(tmp_path.iterdir()) == []
+
+
+def test_target_cmd_keeps_windows_path_separators() -> None:
+    command = r'"C:\Program Files\Python\python.exe" agent\run.py --name "two words"'
+    assert cli_runs._split_command(command, windows=True) == [
+        r"C:\Program Files\Python\python.exe",
+        r"agent\run.py",
+        "--name",
+        "two words",
+    ]
+    assert cli_runs._split_command("python my\\ agent.py # 1", windows=False) == [
+        "python",
+        "my agent.py",
+        "#",
+        "1",
+    ]
+
+
+def test_local_target_with_a_missing_dependency_names_that_dependency(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "needs_a_package.py").write_text(
+        "import package_that_is_not_installed\n", encoding="utf-8"
+    )
+    with pytest.raises(ModuleNotFoundError, match="package_that_is_not_installed"):
+        cli_runs._import_target_module("needs_a_package", search_dir=tmp_path)

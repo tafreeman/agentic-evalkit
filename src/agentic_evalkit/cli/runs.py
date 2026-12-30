@@ -45,6 +45,7 @@ from __future__ import annotations
 import asyncio
 import importlib
 import math
+import os
 import re
 import shlex
 import sys
@@ -403,6 +404,16 @@ def _validate_callable_import_string(import_string: str) -> str:
     return import_string
 
 
+def _split_command(command: str, *, windows: bool = os.name == "nt") -> list[str]:
+    """Split a command line, keeping the backslashes of a Windows path."""
+    lexer = shlex.shlex(command, posix=True, punctuation_chars=False)
+    lexer.whitespace_split = True
+    lexer.commenters = ""
+    if windows:
+        lexer.escape = ""
+    return list(lexer)
+
+
 def _parse_subprocess_command(target_cmd: str) -> tuple[str, ...]:
     if "${" in target_cmd:
         raise ManifestValidationError(
@@ -410,7 +421,7 @@ def _parse_subprocess_command(target_cmd: str) -> tuple[str, ...]:
             context={"errors": ({"path": "target_cmd", "message": "interpolation not allowed"},)},
         )
     try:
-        argv = shlex.split(target_cmd)
+        argv = _split_command(target_cmd)
     except ValueError as error:
         raise ManifestValidationError(
             message=f"could not parse --target-cmd: {error}",
@@ -806,8 +817,10 @@ def _import_target_module(module_name: str, *, search_dir: Path | None = None) -
             try:
                 importlib.invalidate_caches()
                 return importlib.import_module(module_name)
-            except ModuleNotFoundError:
-                continue
+            except ModuleNotFoundError as local_error:
+                # The module was found but needs a package that is missing.
+                if local_error.name != top_level:
+                    raise
             finally:
                 if added and dir_str in sys.path:
                     sys.path.remove(dir_str)
