@@ -99,6 +99,14 @@
 </dl>
 
 <h2>Outcome counts</h2>
+{% if run.halt_reason %}
+<p>
+  <strong>Stopped early.</strong> The {{ run.halt_reason.limit_kind }} limit of
+  {{ run.halt_reason.threshold }} was reached at {{ run.halt_reason.observed }}, and
+  {{ run.halt_reason.skipped_attempts }} attempts did not run. The counts below cover
+  only the attempts that did.
+</p>
+{% endif %}
 <div class="counts">
   <span class="count-chip">Passed: {{ run.summary.passed }}/{{ run.summary.total }}</span>
   <span class="count-chip">Failed: {{ run.summary.failed }}/{{ run.summary.total }}</span>

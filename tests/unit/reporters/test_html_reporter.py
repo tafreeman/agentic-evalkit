@@ -6,7 +6,7 @@ files or the network (design doc §11.3, plan Task 13).
 import re
 from pathlib import Path
 
-from agentic_evalkit.models import EvalRunResult
+from agentic_evalkit.models import EvalRunResult, RunHaltReason, RunLimitKind
 from agentic_evalkit.reporters import HtmlReporter
 from agentic_evalkit.stats import build_report_aggregates, wilson_interval
 
@@ -156,3 +156,20 @@ def test_html_uncertainty_shows_cluster_robust_score_ci_for_repeated_attempts(
     assert isinstance(estimate["lower_bound"], float)
     assert isinstance(estimate["upper_bound"], float)
     assert f"[{estimate['lower_bound']:.4f}, {estimate['upper_bound']:.4f}]" in visible_body
+
+
+def test_html_says_when_a_limit_stopped_the_run(
+    tmp_path: Path, pass_error_timeout_and_provenance_run: EvalRunResult
+) -> None:
+    halted = pass_error_timeout_and_provenance_run.model_copy(
+        update={
+            "halt_reason": RunHaltReason(
+                limit_kind=RunLimitKind.TOKENS, threshold=900, observed=912, skipped_attempts=4
+            )
+        }
+    )
+
+    content = HtmlReporter().write(halted, tmp_path / "run.html").read_text(encoding="utf-8")
+
+    assert "Stopped early." in content
+    assert re.search(r"The tokens limit of\s+900 was reached at 912", content)
