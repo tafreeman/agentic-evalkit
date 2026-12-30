@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `init --template local-qa` writes a manifest, a three-question dataset and a
+  target that runs offline. `--target-kind`, `--target-callable`, `--target-cmd`,
+  `--target-url` and `--credential-hook` point a preset or a template at your own
+  system. `run` now also finds a callable target next to its manifest or in the
+  current folder.
 - `run` takes `--cost-limit`, `--token-limit`, `--time-limit` and
   `--fail-on-error`, and a manifest takes a `limits` block. A run that reaches a
   limit lets its open attempts finish, writes the report with the reason, and

@@ -41,7 +41,9 @@ from agentic_evalkit.manifest import (
     CallableTargetConfig,
     HttpTargetConfig,
     ManifestDocument,
+    SubprocessTargetConfig,
     dump_manifest,
+    load_manifest,
 )
 from agentic_evalkit.models import (
     DatasetRef,
@@ -1355,3 +1357,418 @@ def test_cli_run_supports_repeatable_sample_id_filter_and_offset(
         ],
     )
     assert missing_id.exit_code != 0
+
+
+# --- init --template and custom target scaffolding --------------------------
+
+
+def test_init_local_qa_template_callable_end_to_end_offline(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delitem(sys.modules, "starter_target", raising=False)
+    monkeypatch.setattr(cli_runs, "build_catalog", lambda *, offline: _local_only_catalog(tmp_path))
+
+    created = runner.invoke(app, ["init", "--template", "local-qa", "--output", "eval.yaml"])
+    assert created.exit_code == 0, created.stdout
+    assert "eval.yaml" in created.stdout
+    assert "questions.jsonl" in created.stdout
+    assert "starter_target.py" in created.stdout
+    assert "agentic-evalkit run eval.yaml --yes" in created.stdout
+
+    assert (tmp_path / "eval.yaml").is_file()
+    assert (tmp_path / "questions.jsonl").is_file()
+    assert (tmp_path / "starter_target.py").is_file()
+
+    doc = load_manifest(tmp_path / "eval.yaml")
+    assert doc.manifest.dataset_ref.provider == "local"
+    assert doc.manifest.dataset_ref.dataset_id == "questions.jsonl"
+    assert doc.manifest.adapter == "field-map@1"
+    assert doc.manifest.grader == "normalized-exact@1"
+    assert doc.field_map is not None
+    assert isinstance(doc.target, CallableTargetConfig)
+    assert doc.target.import_string == "starter_target:starter_target"
+
+    validated = runner.invoke(app, ["validate", "eval.yaml"])
+    assert validated.exit_code == 0, validated.stdout
+
+    out_dir = tmp_path / "results"
+    ran = runner.invoke(app, ["run", "eval.yaml", "--output-dir", str(out_dir), "--yes"])
+    assert ran.exit_code == 0, ran.stdout
+
+    reports = list(out_dir.glob("*.json"))
+    assert len(reports) == 1
+    payload = json.loads(reports[0].read_text(encoding="utf-8"))
+    assert payload["summary"]["total"] == 3
+    assert payload["summary"]["passed"] == 3
+    assert payload["summary"]["failed"] == 0
+
+
+def test_init_local_qa_template_subprocess_end_to_end_offline(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(cli_runs, "build_catalog", lambda *, offline: _local_only_catalog(tmp_path))
+
+    created = runner.invoke(
+        app,
+        ["init", "--template", "local-qa", "--output", "eval.yaml", "--target-kind", "subprocess"],
+    )
+    assert created.exit_code == 0, created.stdout
+    assert (tmp_path / "starter_target.py").is_file()
+
+    doc = load_manifest(tmp_path / "eval.yaml")
+    assert isinstance(doc.target, SubprocessTargetConfig)
+    assert doc.target.argv[-1] == "starter_target.py"
+
+    validated = runner.invoke(app, ["validate", "eval.yaml"])
+    assert validated.exit_code == 0, validated.stdout
+
+    out_dir = tmp_path / "results"
+    ran = runner.invoke(app, ["run", "eval.yaml", "--output-dir", str(out_dir), "--yes"])
+    assert ran.exit_code == 0, ran.stdout
+
+    reports = list(out_dir.glob("*.json"))
+    assert len(reports) == 1
+    payload = json.loads(reports[0].read_text(encoding="utf-8"))
+    assert payload["summary"]["total"] == 3
+    assert payload["summary"]["passed"] == 3
+    assert payload["summary"]["failed"] == 0
+
+
+def test_init_local_qa_template_in_subdirectory_keeps_relative_dataset_path(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delitem(sys.modules, "starter_target", raising=False)
+    monkeypatch.setattr(cli_runs, "build_catalog", lambda *, offline: _local_only_catalog(tmp_path))
+
+    created = runner.invoke(app, ["init", "--template", "local-qa", "--output", "nested/eval.yaml"])
+    assert created.exit_code == 0, created.stdout
+
+    doc = load_manifest(tmp_path / "nested" / "eval.yaml")
+    assert doc.manifest.dataset_ref.dataset_id == "nested/questions.jsonl"
+
+    out_dir = tmp_path / "results"
+    ran = runner.invoke(app, ["run", "nested/eval.yaml", "--output-dir", str(out_dir), "--yes"])
+    assert ran.exit_code == 0, ran.stdout
+    reports = list(out_dir.glob("*.json"))
+    assert len(reports) == 1
+    payload = json.loads(reports[0].read_text(encoding="utf-8"))
+    assert payload["summary"]["passed"] == 3
+
+
+def test_init_local_qa_template_with_explicit_targets_skips_starter_file(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+
+    http_dir = tmp_path / "http_case"
+    http_res = runner.invoke(
+        app,
+        [
+            "init",
+            "--template",
+            "local-qa",
+            "--output",
+            str(http_dir / "eval.yaml"),
+            "--target-kind",
+            "http",
+            "--target-url",
+            "https://agent.example.com/eval",
+            "--credential-hook",
+            "AGENT_TOKEN",
+        ],
+    )
+    assert http_res.exit_code == 0, http_res.stdout
+    assert not (http_dir / "starter_target.py").exists()
+    http_raw = (http_dir / "eval.yaml").read_text(encoding="utf-8")
+    assert "${" not in http_raw
+    http_doc = load_manifest(http_dir / "eval.yaml")
+    assert isinstance(http_doc.target, HttpTargetConfig)
+    assert http_doc.target.url == "https://agent.example.com/eval"
+    assert http_doc.target.credential_hook == "AGENT_TOKEN"
+
+    callable_dir = tmp_path / "callable_case"
+    callable_res = runner.invoke(
+        app,
+        [
+            "init",
+            "--template",
+            "local-qa",
+            "--output",
+            str(callable_dir / "eval.yaml"),
+            "--target-kind",
+            "callable",
+            "--target-callable",
+            "agentic_evalkit.examples.zero_target:zero_target",
+        ],
+    )
+    assert callable_res.exit_code == 0, callable_res.stdout
+    assert not (callable_dir / "starter_target.py").exists()
+    callable_doc = load_manifest(callable_dir / "eval.yaml")
+    assert isinstance(callable_doc.target, CallableTargetConfig)
+    assert callable_doc.target.import_string == "agentic_evalkit.examples.zero_target:zero_target"
+
+    sub_dir = tmp_path / "sub_case"
+    sub_res = runner.invoke(
+        app,
+        [
+            "init",
+            "--template",
+            "local-qa",
+            "--output",
+            str(sub_dir / "eval.yaml"),
+            "--target-kind",
+            "subprocess",
+            "--target-cmd",
+            "python my_agent.py --mode fast",
+        ],
+    )
+    assert sub_res.exit_code == 0, sub_res.stdout
+    assert not (sub_dir / "starter_target.py").exists()
+    sub_doc = load_manifest(sub_dir / "eval.yaml")
+    assert isinstance(sub_doc.target, SubprocessTargetConfig)
+    assert sub_doc.target.argv == ("python", "my_agent.py", "--mode", "fast")
+
+    inferred_dir = tmp_path / "inferred_case"
+    inferred_res = runner.invoke(
+        app,
+        [
+            "init",
+            "--template",
+            "local-qa",
+            "--output",
+            str(inferred_dir / "eval.yaml"),
+            "--target-url",
+            "https://agent.example.com/eval",
+        ],
+    )
+    assert inferred_res.exit_code == 0, inferred_res.stdout
+    inferred_doc = load_manifest(inferred_dir / "eval.yaml")
+    assert isinstance(inferred_doc.target, HttpTargetConfig)
+    assert inferred_doc.target.credential_hook is None
+
+
+def test_init_preset_preserves_defaults_and_supports_custom_targets(tmp_path: Path) -> None:
+    for preset_name in ("gsm8k", "swe-bench-verified"):
+        out = tmp_path / f"{preset_name}.yaml"
+        res = runner.invoke(app, ["init", "--preset", preset_name, "--output", str(out)])
+        assert res.exit_code == 0, res.stdout
+        doc = load_manifest(out)
+        assert isinstance(doc.target, CallableTargetConfig)
+        assert doc.target.import_string == "agentic_evalkit.examples.zero_target:zero_target"
+
+    callable_out = tmp_path / "preset-callable.yaml"
+    res_callable = runner.invoke(
+        app,
+        [
+            "init",
+            "--preset",
+            "gsm8k",
+            "--output",
+            str(callable_out),
+            "--target-kind",
+            "callable",
+            "--target-callable",
+            "my_pkg.agent:solve",
+        ],
+    )
+    assert res_callable.exit_code == 0, res_callable.stdout
+    assert load_manifest(callable_out).target == CallableTargetConfig(
+        import_string="my_pkg.agent:solve"
+    )
+
+    sub_out = tmp_path / "preset-sub.yaml"
+    res_sub = runner.invoke(
+        app,
+        [
+            "init",
+            "--preset",
+            "gsm8k",
+            "--output",
+            str(sub_out),
+            "--target-kind",
+            "subprocess",
+            "--target-cmd",
+            "python solver.py",
+        ],
+    )
+    assert res_sub.exit_code == 0, res_sub.stdout
+    assert load_manifest(sub_out).target == SubprocessTargetConfig(argv=("python", "solver.py"))
+
+    http_out = tmp_path / "preset-http.yaml"
+    res_http = runner.invoke(
+        app,
+        [
+            "init",
+            "--preset",
+            "gsm8k",
+            "--output",
+            str(http_out),
+            "--target-kind",
+            "http",
+            "--target-url",
+            "https://agent.example.com/eval",
+            "--credential-hook",
+            "AGENT_TOKEN",
+        ],
+    )
+    assert res_http.exit_code == 0, res_http.stdout
+    assert load_manifest(http_out).target == HttpTargetConfig(
+        url="https://agent.example.com/eval",
+        credential_hook="AGENT_TOKEN",
+    )
+
+
+def test_init_overwrite_guard_checks_all_planned_files_and_supports_force(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+
+    questions = tmp_path / "questions.jsonl"
+    questions.write_text('{"id": "keep"}\n', encoding="utf-8")
+    blocked = runner.invoke(app, ["init", "--template", "local-qa", "--output", "eval.yaml"])
+    assert blocked.exit_code == 2
+    assert "questions.jsonl" in blocked.stdout
+    assert not (tmp_path / "eval.yaml").exists()
+    assert not (tmp_path / "starter_target.py").exists()
+    assert questions.read_text(encoding="utf-8") == '{"id": "keep"}\n'
+
+    questions.unlink()
+    starter = tmp_path / "starter_target.py"
+    starter.write_text("# keep\n", encoding="utf-8")
+    blocked_starter = runner.invoke(
+        app, ["init", "--template", "local-qa", "--output", "eval.yaml"]
+    )
+    assert blocked_starter.exit_code == 2
+    assert "starter_target.py" in blocked_starter.stdout
+    assert not (tmp_path / "eval.yaml").exists()
+    assert not (tmp_path / "questions.jsonl").exists()
+    assert starter.read_text(encoding="utf-8") == "# keep\n"
+
+    forced = runner.invoke(
+        app, ["init", "--template", "local-qa", "--output", "eval.yaml", "--force"]
+    )
+    assert forced.exit_code == 0, forced.stdout
+    assert (tmp_path / "eval.yaml").is_file()
+    assert (tmp_path / "questions.jsonl").is_file()
+    assert "def starter_target" in starter.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    "extra_args",
+    [
+        ["--preset", "gsm8k", "--template", "local-qa"],
+        ["--preset", "unknown-preset"],
+        ["--template", "unknown-template"],
+        ["--template", "local-qa", "--target-kind", "grpc"],
+        [
+            "--template",
+            "local-qa",
+            "--target-kind",
+            "callable",
+            "--target-url",
+            "https://agent.example.com/eval",
+        ],
+        [
+            "--template",
+            "local-qa",
+            "--target-kind",
+            "subprocess",
+            "--credential-hook",
+            "AGENT_TOKEN",
+        ],
+        [
+            "--template",
+            "local-qa",
+            "--target-callable",
+            "pkg.mod:fn",
+            "--target-cmd",
+            "python agent.py",
+        ],
+        ["--template", "local-qa", "--target-kind", "http"],
+        ["--preset", "gsm8k", "--target-kind", "subprocess"],
+        [
+            "--template",
+            "local-qa",
+            "--target-kind",
+            "http",
+            "--target-url",
+            "ftp://agent.example.com/eval",
+        ],
+        [
+            "--template",
+            "local-qa",
+            "--target-kind",
+            "http",
+            "--target-url",
+            "https://agent.example.com/${SECRET}",
+        ],
+        [
+            "--template",
+            "local-qa",
+            "--target-kind",
+            "http",
+            "--target-url",
+            "https://agent.example.com/eval",
+            "--credential-hook",
+            "${AGENT_TOKEN}",
+        ],
+        [
+            "--template",
+            "local-qa",
+            "--target-kind",
+            "http",
+            "--target-url",
+            "https://agent.example.com/eval",
+            "--credential-hook",
+            "Bearer not-an-env-var",
+        ],
+        ["--template", "local-qa", "--target-callable", "missing_colon"],
+        ["--template", "local-qa", "--target-cmd", ""],
+        ["--template", "local-qa", "--target-cmd", "python 'unterminated"],
+        ["--template", "local-qa", "--target-cmd", "python ${SCRIPT}"],
+    ],
+)
+def test_init_rejects_invalid_or_conflicting_flags_without_writing_disk(
+    tmp_path: Path,
+    extra_args: list[str],
+) -> None:
+    target_manifest = tmp_path / "out" / "eval.yaml"
+    result = runner.invoke(app, ["init", "--output", str(target_manifest), *extra_args])
+    assert result.exit_code == 2, result.stdout
+    assert "manifest_validation_error" in result.stdout
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_target_cmd_keeps_windows_path_separators() -> None:
+    command = r'"C:\Program Files\Python\python.exe" agent\run.py --name "two words"'
+    assert cli_runs._split_command(command, windows=True) == [
+        r"C:\Program Files\Python\python.exe",
+        r"agent\run.py",
+        "--name",
+        "two words",
+    ]
+    assert cli_runs._split_command("python my\\ agent.py # 1", windows=False) == [
+        "python",
+        "my agent.py",
+        "#",
+        "1",
+    ]
+
+
+def test_local_target_with_a_missing_dependency_names_that_dependency(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "needs_a_package.py").write_text(
+        "import package_that_is_not_installed\n", encoding="utf-8"
+    )
+    with pytest.raises(ModuleNotFoundError, match="package_that_is_not_installed"):
+        cli_runs._import_target_module("needs_a_package", search_dir=tmp_path)

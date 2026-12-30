@@ -45,10 +45,15 @@ from __future__ import annotations
 import asyncio
 import importlib
 import math
+import os
+import re
+import shlex
 import sys
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated
+from urllib.parse import urlparse
 
 import httpx
 import typer
@@ -87,6 +92,7 @@ from agentic_evalkit.graders.harness import HarnessGrader
 from agentic_evalkit.graders.judge import JudgeGrader
 from agentic_evalkit.manifest import (
     CallableTargetConfig,
+    CliTarget,
     HttpTargetConfig,
     ManifestDocument,
     SubprocessTargetConfig,
@@ -106,6 +112,7 @@ from agentic_evalkit.models import (
     SourceRecord,
     is_output_spill_error_record,
 )
+from agentic_evalkit.models.field_map import FieldMapConfig
 from agentic_evalkit.provenance import (
     compute_code_fingerprint,
     compute_environment_fingerprint,
@@ -122,6 +129,7 @@ from agentic_evalkit.targets.subprocess import SubprocessTarget
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
+    from types import ModuleType
 
     from pydantic import JsonValue as ModelJsonValue
 
@@ -276,47 +284,456 @@ _KNOWN_GRADERS: dict[str, Grader] = _build_known_graders()
 
 # --- init ---------------------------------------------------------------
 
+_VALID_TARGET_KINDS: frozenset[str] = frozenset({"callable", "subprocess", "http"})
+_ENV_VAR_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_STARTER_TARGET_FILENAME = "starter_target.py"
+_STARTER_CALLABLE_IMPORT = "starter_target:starter_target"
+
+_LOCAL_QA_DATASET_CONTENT = (
+    '{"id": "q1", "question": "What is 6 x 7?", "answer": "42"}\n'
+    '{"id": "q2", "question": "What is the capital of France?", "answer": "Paris"}\n'
+    '{"id": "q3", "question": "Which planet is known as the Red Planet?", "answer": "Mars"}\n'
+)
+
+_LOCAL_QA_CALLABLE_STARTER = '''"""Starter callable target for the local-qa template."""
+
+from __future__ import annotations
+
+_ANSWERS: dict[str, str] = {
+    "What is 6 x 7?": "42",
+    "What is the capital of France?": "Paris",
+    "Which planet is known as the Red Planet?": "Mars",
+}
+
+
+def starter_target(sample_input: dict[str, object]) -> dict[str, object]:
+    """Return a dictionary with an ``answer`` key for ``sample_input``."""
+    question = str(sample_input.get("question", ""))
+    return {"answer": _ANSWERS.get(question, "")}
+'''
+
+_LOCAL_QA_SUBPROCESS_STARTER = '''"""Starter subprocess target for the local-qa template."""
+
+from __future__ import annotations
+
+import json
+import sys
+
+_ANSWERS: dict[str, str] = {
+    "What is 6 x 7?": "42",
+    "What is the capital of France?": "Paris",
+    "Which planet is known as the Red Planet?": "Mars",
+}
+
+
+def main() -> None:
+    """Read one JSONL request from stdin and write one JSONL response to stdout."""
+    raw_line = sys.stdin.readline()
+    if not raw_line.strip():
+        return
+    request = json.loads(raw_line)
+    sample_input = request.get("input") or {}
+    question = str(sample_input.get("question", "")) if isinstance(sample_input, dict) else ""
+    response = {
+        "sample_id": request.get("sample_id"),
+        "output": {"answer": _ANSWERS.get(question, "")},
+    }
+    sys.stdout.write(json.dumps(response) + "\\n")
+    sys.stdout.flush()
+
+
+if __name__ == "__main__":
+    main()
+'''
+
+
+@dataclass(frozen=True, slots=True)
+class _LocalTemplateSpec:
+    name: str
+    run_name: str
+    dataset_filename: str
+    dataset_content: str
+    adapter: str
+    grader: str
+    field_map: FieldMapConfig
+    callable_starter: str
+    subprocess_starter: str
+
+
+_LOCAL_TEMPLATES: dict[str, _LocalTemplateSpec] = {
+    "local-qa": _LocalTemplateSpec(
+        name="local-qa",
+        run_name="local-qa-quickstart",
+        dataset_filename="questions.jsonl",
+        dataset_content=_LOCAL_QA_DATASET_CONTENT,
+        adapter="field-map@1",
+        grader="normalized-exact@1",
+        field_map=FieldMapConfig(
+            sample_id=("id",),
+            input={"question": ("question",)},
+            reference=("answer",),
+        ),
+        callable_starter=_LOCAL_QA_CALLABLE_STARTER,
+        subprocess_starter=_LOCAL_QA_SUBPROCESS_STARTER,
+    ),
+}
+
+
+@dataclass(frozen=True, slots=True)
+class _InitPlan:
+    document: ManifestDocument
+    files: tuple[tuple[Path, str], ...]
+    source_label: str
+
+
+def _relative_local_path(path: Path) -> str:
+    cwd = Path.cwd().resolve()
+    resolved = path.resolve()
+    if resolved.is_relative_to(cwd):
+        return resolved.relative_to(cwd).as_posix()
+    return path.name
+
+
+def _validate_callable_import_string(import_string: str) -> str:
+    module_name, sep, attr_name = import_string.partition(":")
+    if (
+        not sep
+        or not module_name
+        or not attr_name
+        or any(ch.isspace() for ch in import_string)
+        or "${" in import_string
+    ):
+        raise ManifestValidationError(
+            message=(
+                f"--target-callable {import_string!r} must be of the form "
+                "'module.path:attribute' with no whitespace or shell interpolation"
+            ),
+            context={"errors": ({"path": "target_callable", "message": "invalid import string"},)},
+        )
+    return import_string
+
+
+def _split_command(command: str, *, windows: bool = os.name == "nt") -> list[str]:
+    """Split a command line, keeping the backslashes of a Windows path."""
+    lexer = shlex.shlex(command, posix=True, punctuation_chars=False)
+    lexer.whitespace_split = True
+    lexer.commenters = ""
+    if windows:
+        lexer.escape = ""
+    return list(lexer)
+
+
+def _parse_subprocess_command(target_cmd: str) -> tuple[str, ...]:
+    if "${" in target_cmd:
+        raise ManifestValidationError(
+            message="--target-cmd must not contain shell variable interpolation ('${...}')",
+            context={"errors": ({"path": "target_cmd", "message": "interpolation not allowed"},)},
+        )
+    try:
+        argv = _split_command(target_cmd)
+    except ValueError as error:
+        raise ManifestValidationError(
+            message=f"could not parse --target-cmd: {error}",
+            context={"errors": ({"path": "target_cmd", "message": str(error)},)},
+        ) from error
+    if not argv:
+        raise ManifestValidationError(
+            message="--target-cmd must specify a non-empty command",
+            context={"errors": ({"path": "target_cmd", "message": "must be non-empty"},)},
+        )
+    return tuple(argv)
+
+
+def _validate_http_url(url: str) -> str:
+    parsed = urlparse(url)
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc or "${" in url:
+        raise ManifestValidationError(
+            message=(
+                f"--target-url {url!r} must be an http:// or https:// URL "
+                "without shell variable interpolation"
+            ),
+            context={"errors": ({"path": "target_url", "message": "invalid HTTP(S) URL"},)},
+        )
+    return url
+
+
+def _validate_credential_hook(credential_hook: str) -> str:
+    if not _ENV_VAR_NAME_RE.match(credential_hook):
+        raise ManifestValidationError(
+            message=(
+                f"--credential-hook {credential_hook!r} must be an environment variable name "
+                "(e.g. AGENT_TOKEN), never a literal secret or '${VAR}' expression"
+            ),
+            context={
+                "errors": ({"path": "credential_hook", "message": "must be an env var identifier"},)
+            },
+        )
+    return credential_hook
+
+
+def _resolve_init_target(
+    *,
+    template_spec: _LocalTemplateSpec | None,
+    output: Path,
+    target_kind: str | None,
+    target_callable: str | None,
+    target_cmd: str | None,
+    target_url: str | None,
+    credential_hook: str | None,
+) -> tuple[CliTarget, tuple[Path, str] | None]:
+    if target_kind is not None and target_kind not in _VALID_TARGET_KINDS:
+        raise ManifestValidationError(
+            message=(
+                f"unknown --target-kind {target_kind!r}; "
+                f"expected one of: {', '.join(sorted(_VALID_TARGET_KINDS))}"
+            ),
+            context={"errors": ({"path": "target_kind", "message": f"unknown {target_kind!r}"},)},
+        )
+
+    implied_kinds: set[str] = set()
+    if target_callable is not None:
+        implied_kinds.add("callable")
+    if target_cmd is not None:
+        implied_kinds.add("subprocess")
+    if target_url is not None or credential_hook is not None:
+        implied_kinds.add("http")
+
+    if len(implied_kinds) > 1:
+        raise ManifestValidationError(
+            message=(
+                "conflicting target flags: combine only options matching one target kind "
+                "(--target-callable, --target-cmd, or --target-url/--credential-hook)"
+            ),
+            context={"errors": ({"path": "target", "message": "conflicting target options"},)},
+        )
+
+    if target_kind is not None and implied_kinds and target_kind not in implied_kinds:
+        mismatched = next(iter(implied_kinds))
+        raise ManifestValidationError(
+            message=(
+                f"conflicting target options: {mismatched} option(s) cannot be used with "
+                f"--target-kind {target_kind!r}"
+            ),
+            context={"errors": ({"path": "target_kind", "message": "conflicting target options"},)},
+        )
+
+    resolved_kind = target_kind or (next(iter(implied_kinds)) if implied_kinds else "callable")
+
+    if resolved_kind == "callable":
+        if target_callable is not None:
+            return (
+                CallableTargetConfig(
+                    import_string=_validate_callable_import_string(target_callable)
+                ),
+                None,
+            )
+        if template_spec is not None:
+            starter_path = output.parent / _STARTER_TARGET_FILENAME
+            return (
+                CallableTargetConfig(import_string=_STARTER_CALLABLE_IMPORT),
+                (starter_path, template_spec.callable_starter),
+            )
+        return CallableTargetConfig(import_string=_DEMO_TARGET_IMPORT_STRING), None
+
+    if resolved_kind == "subprocess":
+        if target_cmd is not None:
+            return SubprocessTargetConfig(argv=_parse_subprocess_command(target_cmd)), None
+        if template_spec is not None:
+            starter_path = output.parent / _STARTER_TARGET_FILENAME
+            return (
+                SubprocessTargetConfig(argv=(sys.executable, _relative_local_path(starter_path))),
+                (starter_path, template_spec.subprocess_starter),
+            )
+        raise ManifestValidationError(
+            message="--target-kind subprocess requires --target-cmd when used with --preset",
+            context={"errors": ({"path": "target_cmd", "message": "required"},)},
+        )
+
+    if target_url is None:
+        raise ManifestValidationError(
+            message="--target-kind http requires --target-url",
+            context={"errors": ({"path": "target_url", "message": "required"},)},
+        )
+    validated_url = _validate_http_url(target_url)
+    validated_hook = (
+        _validate_credential_hook(credential_hook) if credential_hook is not None else None
+    )
+    return HttpTargetConfig(url=validated_url, credential_hook=validated_hook), None
+
+
+def _plan_init(
+    *,
+    preset: str | None,
+    template: str | None,
+    output: Path,
+    target_kind: str | None,
+    target_callable: str | None,
+    target_cmd: str | None,
+    target_url: str | None,
+    credential_hook: str | None,
+    force: bool,
+) -> _InitPlan:
+    if preset is not None and template is not None:
+        raise ManifestValidationError(
+            message="pass either --preset or --template, not both",
+            context={
+                "errors": ({"path": "template", "message": "cannot be combined with --preset"},)
+            },
+        )
+
+    extra_files: list[tuple[Path, str]] = []
+    if preset is not None:
+        if preset not in BUILTIN_PRESETS:
+            raise ManifestValidationError(
+                message=f"unknown preset {preset!r}; run 'agentic-evalkit datasets curated'",
+                context={"errors": ({"path": "preset", "message": f"unknown preset {preset!r}"},)},
+            )
+        source_label = f"preset {preset!r}"
+        target_config, starter_file = _resolve_init_target(
+            template_spec=None,
+            output=output,
+            target_kind=target_kind,
+            target_callable=target_callable,
+            target_cmd=target_cmd,
+            target_url=target_url,
+            credential_hook=credential_hook,
+        )
+        document = _manifest_document_for_preset(BUILTIN_PRESETS[preset], target=target_config)
+    elif template is not None:
+        if template not in _LOCAL_TEMPLATES:
+            available = ", ".join(sorted(_LOCAL_TEMPLATES))
+            raise ManifestValidationError(
+                message=f"unknown template {template!r}; available templates: {available}",
+                context={
+                    "errors": ({"path": "template", "message": f"unknown template {template!r}"},)
+                },
+            )
+        template_spec = _LOCAL_TEMPLATES[template]
+        source_label = f"template {template!r}"
+        target_config, starter_file = _resolve_init_target(
+            template_spec=template_spec,
+            output=output,
+            target_kind=target_kind,
+            target_callable=target_callable,
+            target_cmd=target_cmd,
+            target_url=target_url,
+            credential_hook=credential_hook,
+        )
+        dataset_path = output.parent / template_spec.dataset_filename
+        extra_files.append((dataset_path, template_spec.dataset_content))
+        document = _manifest_document_for_template(
+            template_spec,
+            dataset_id=_relative_local_path(dataset_path),
+            target=target_config,
+        )
+    else:
+        raise ManifestValidationError(
+            message=(
+                "agentic-evalkit init requires --preset (e.g. --preset gsm8k) "
+                "or --template (e.g. --template local-qa)"
+            ),
+            context={"errors": ({"path": "preset", "message": "required"},)},
+        )
+
+    if starter_file is not None:
+        extra_files.append(starter_file)
+
+    rendered_manifest = dump_manifest(document)
+    planned_files = ((output, rendered_manifest), *extra_files)
+    existing = [path for path, _ in planned_files if path.exists()]
+    if existing and not force:
+        raise ManifestValidationError(
+            message=f"{existing[0]} already exists; pass --force to overwrite it",
+            context={
+                "errors": tuple(
+                    {"path": str(path), "message": "file already exists"} for path in existing
+                )
+            },
+        )
+    return _InitPlan(document=document, files=planned_files, source_label=source_label)
+
 
 @app.command()
 def init(
     preset: Annotated[
         str | None, typer.Option("--preset", help="A curated preset name, e.g. 'gsm8k'.")
     ] = None,
+    template: Annotated[
+        str | None,
+        typer.Option("--template", help="A built-in local starter template, e.g. 'local-qa'."),
+    ] = None,
     output: Annotated[
         Path, typer.Option("--output", help="Where to write the manifest YAML.")
     ] = Path("eval.yaml"),
+    target_kind: Annotated[
+        str | None,
+        typer.Option(
+            "--target-kind",
+            help="Target kind to configure: 'callable', 'subprocess', or 'http'.",
+        ),
+    ] = None,
+    target_callable: Annotated[
+        str | None,
+        typer.Option(
+            "--target-callable",
+            help="Python import string 'module.path:attribute' for a callable target.",
+        ),
+    ] = None,
+    target_cmd: Annotated[
+        str | None,
+        typer.Option(
+            "--target-cmd",
+            help="Command line string for a subprocess target.",
+        ),
+    ] = None,
+    target_url: Annotated[
+        str | None,
+        typer.Option("--target-url", help="Endpoint URL for an HTTP target."),
+    ] = None,
+    credential_hook: Annotated[
+        str | None,
+        typer.Option(
+            "--credential-hook",
+            help="Environment variable name supplying an HTTP target credential (never a secret).",
+        ),
+    ] = None,
     force: Annotated[
-        bool, typer.Option("--force", help="Overwrite an existing manifest file.")
+        bool, typer.Option("--force", help="Overwrite existing scaffolded files.")
     ] = False,
     debug: Annotated[bool, typer.Option("--debug", help="Show full tracebacks on error.")] = False,
 ) -> None:
-    """Write a starting manifest from a curated preset."""
+    """Write a starting manifest from a curated preset or local starter template."""
 
-    def _action() -> ManifestDocument:
-        if preset is None:
-            raise ManifestValidationError(
-                message="agentic-evalkit init requires --preset (e.g. --preset gsm8k)",
-                context={"errors": ({"path": "preset", "message": "required"},)},
-            )
-        if preset not in BUILTIN_PRESETS:
-            raise ManifestValidationError(
-                message=f"unknown preset {preset!r}; run 'agentic-evalkit datasets curated'",
-                context={"errors": ({"path": "preset", "message": f"unknown preset {preset!r}"},)},
-            )
-        if output.exists() and not force:
-            raise ManifestValidationError(
-                message=f"{output} already exists; pass --force to overwrite it",
-                context={"errors": ({"path": "output", "message": "file already exists"},)},
-            )
-        return _manifest_document_for_preset(BUILTIN_PRESETS[preset])
+    def _action() -> _InitPlan:
+        plan = _plan_init(
+            preset=preset,
+            template=template,
+            output=output,
+            target_kind=target_kind,
+            target_callable=target_callable,
+            target_cmd=target_cmd,
+            target_url=target_url,
+            credential_hook=credential_hook,
+            force=force,
+        )
+        for path, content in plan.files:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content, encoding="utf-8")
+        load_manifest(output)
+        return plan
 
-    document = run_cli_command(_action, debug=debug)
-    output.parent.mkdir(parents=True, exist_ok=True)
-    output.write_text(dump_manifest(document), encoding="utf-8")
-    console.print(safe_text(f"Wrote manifest for preset {preset!r} to {output}"), soft_wrap=True)
+    plan = run_cli_command(_action, debug=debug)
+    console.print(safe_text(f"Wrote manifest for {plan.source_label} to {output}"), soft_wrap=True)
+    created_paths = ", ".join(str(path) for path, _ in plan.files)
+    console.print(safe_text(f"Created files: {created_paths}"), soft_wrap=True)
+    console.print(safe_text(f"Next: agentic-evalkit run {output} --yes"), soft_wrap=True)
 
 
-def _manifest_document_for_preset(preset: DatasetPreset) -> ManifestDocument:
+def _manifest_document_for_preset(
+    preset: DatasetPreset,
+    *,
+    target: CliTarget | None = None,
+) -> ManifestDocument:
     manifest = EvalRunManifest(
         run_name=f"{preset.name}-quickstart",
         dataset_ref=preset.ref,
@@ -337,9 +754,36 @@ def _manifest_document_for_preset(preset: DatasetPreset) -> ManifestDocument:
         # _with_contamination's docstring below for the full explanation.)
         contamination=preset.contamination,
     )
+    resolved_target: CliTarget = (
+        target
+        if target is not None
+        else CallableTargetConfig(import_string=_DEMO_TARGET_IMPORT_STRING)
+    )
+    return ManifestDocument(manifest=manifest, target=resolved_target)
+
+
+def _manifest_document_for_template(
+    template: _LocalTemplateSpec,
+    *,
+    dataset_id: str,
+    target: CliTarget,
+) -> ManifestDocument:
+    manifest = EvalRunManifest(
+        run_name=template.run_name,
+        dataset_ref=DatasetRef(provider="local", dataset_id=dataset_id),
+        adapter=template.adapter,
+        grader=template.grader,
+        target_name="cli-target",
+        selection=DatasetSelection(limit=10),
+        sampling=SamplingPolicy(attempts=1),
+        attempts=1,
+        timeout_seconds=30.0,
+        concurrency=1,
+    )
     return ManifestDocument(
         manifest=manifest,
-        target=CallableTargetConfig(import_string=_DEMO_TARGET_IMPORT_STRING),
+        field_map=template.field_map,
+        target=target,
     )
 
 
@@ -361,7 +805,42 @@ def validate(
 # --- run --------------------------------------------------------------------
 
 
-def _load_callable_target(config: CallableTargetConfig) -> ExecutionTarget:
+def _import_target_module(module_name: str, *, search_dir: Path | None = None) -> ModuleType:
+    try:
+        return importlib.import_module(module_name)
+    except ModuleNotFoundError as initial_error:
+        top_level = module_name.partition(".")[0]
+        if initial_error.name != top_level:
+            raise
+        candidates: list[Path] = []
+        if search_dir is not None:
+            candidates.append(search_dir.resolve())
+        cwd = Path.cwd().resolve()
+        if cwd not in candidates:
+            candidates.append(cwd)
+        for directory in candidates:
+            dir_str = str(directory)
+            added = dir_str not in sys.path
+            if added:
+                sys.path.append(dir_str)
+            try:
+                importlib.invalidate_caches()
+                return importlib.import_module(module_name)
+            except ModuleNotFoundError as local_error:
+                # The module was found but needs a package that is missing.
+                if local_error.name != top_level:
+                    raise
+            finally:
+                if added and dir_str in sys.path:
+                    sys.path.remove(dir_str)
+        raise
+
+
+def _load_callable_target(
+    config: CallableTargetConfig,
+    *,
+    search_dir: Path | None = None,
+) -> ExecutionTarget:
     module_name, _, attr_name = config.import_string.partition(":")
     if not module_name or not attr_name:
         raise ManifestValidationError(
@@ -372,7 +851,7 @@ def _load_callable_target(config: CallableTargetConfig) -> ExecutionTarget:
             context={"import_string": config.import_string},
         )
     try:
-        module = importlib.import_module(module_name)
+        module = _import_target_module(module_name, search_dir=search_dir)
     except ImportError as error:
         raise ManifestValidationError(
             message=f"could not import module {module_name!r} for target: {error}",
@@ -415,9 +894,11 @@ def _load_http_target(config: HttpTargetConfig) -> ExecutionTarget:
 
 def _build_target(
     config: CallableTargetConfig | SubprocessTargetConfig | HttpTargetConfig,
+    *,
+    search_dir: Path | None = None,
 ) -> ExecutionTarget:
     if isinstance(config, CallableTargetConfig):
-        return _load_callable_target(config)
+        return _load_callable_target(config, search_dir=search_dir)
     if isinstance(config, SubprocessTargetConfig):
         return _load_subprocess_target(config)
     return _load_http_target(config)
@@ -952,7 +1433,10 @@ def run(
         _require_known_component(manifest.grader, graders, kind="grader")  # type: ignore[arg-type]
 
     run_cli_command(_validate_components, debug=debug)
-    target = run_cli_command(lambda: _build_target(document.target), debug=debug)
+    target = run_cli_command(
+        lambda: _build_target(document.target, search_dir=manifest_path.resolve().parent),
+        debug=debug,
+    )
 
     progress = Progress(
         TextColumn("[progress.description]{task.description}"),
