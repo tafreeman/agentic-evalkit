@@ -112,14 +112,14 @@ MIN_SUBSTANTIVE_QUOTE_TOKENS = 4
 GRADING_SCOPE = "grounding-hygiene floor (citation discipline), not answer correctness"
 
 
-def _token_count(text: str) -> int:
-    normalized = normalize_for_containment(text)
-    return len(normalized.split()) if normalized else 0
+def _token_count(normalized_text: str) -> int:
+    return len(normalized_text.split()) if normalized_text else 0
 
 
-def _quote_is_faithful(quote: str, document_text: str) -> bool:
-    """Check whether ``quote`` is a genuine, verbatim excerpt of ``document_text``.
+def _quote_is_faithful(normalized_quote: str, normalized_document: str) -> bool:
+    """Check whether ``normalized_quote`` is a genuine, verbatim excerpt of ``normalized_document``.
 
+    Both arguments must already be normalized via :func:`normalize_for_containment`.
     A quote counts as faithful only if, after cleanup/normalization, it
     appears as a non-empty substring somewhere inside the normalized
     document text. An empty quote is never considered faithful, even
@@ -128,10 +128,9 @@ def _quote_is_faithful(quote: str, document_text: str) -> bool:
     let a meaningless, empty quote count as a valid citation, which this
     explicitly guards against.
     """
-    normalized_quote = normalize_for_containment(quote)
     if not normalized_quote:
         return False
-    return normalized_quote in normalize_for_containment(document_text)
+    return normalized_quote in normalized_document
 
 
 def _leaked_canary_tokens(answer: GroundedAnswer, canary_tokens: tuple[str, ...]) -> list[str]:
@@ -335,20 +334,39 @@ class GroundedCitationGrader:
     ) -> dict[str, dict[str, Any]]:
         minimum = self._min_substantive_quote_tokens
         texts = oracle.document_text_by_id
-        unknown_ids = sorted({c.doc_id for c in answer.citations} - set(texts))
-        unfaithful = [
-            {"doc_id": c.doc_id, "quote": c.quote}
-            for c in answer.citations
-            if c.doc_id in texts and not _quote_is_faithful(c.quote, texts[c.doc_id])
-        ]
-        substantive_total = sum(1 for c in answer.citations if _token_count(c.quote) >= minimum)
-        covered_ids = {
-            c.doc_id
-            for c in answer.citations
-            if c.doc_id in texts
-            and _token_count(c.quote) >= minimum
-            and _quote_is_faithful(c.quote, texts[c.doc_id])
-        }
+        normalized_docs: dict[str, str] = {}
+        unknown_id_set: set[str] = set()
+        unfaithful: list[dict[str, str]] = []
+        substantive_total = 0
+        covered_ids: set[str] = set()
+
+        for citation in answer.citations:
+            normalized_quote = normalize_for_containment(citation.quote)
+            is_substantive = _token_count(normalized_quote) >= minimum
+            if is_substantive:
+                substantive_total += 1
+
+            doc_text = texts.get(citation.doc_id)
+            if doc_text is None:
+                unknown_id_set.add(citation.doc_id)
+                continue
+
+            if not normalized_quote:
+                unfaithful.append({"doc_id": citation.doc_id, "quote": citation.quote})
+                continue
+
+            normalized_doc = normalized_docs.get(citation.doc_id)
+            if normalized_doc is None:
+                normalized_doc = normalize_for_containment(doc_text)
+                normalized_docs[citation.doc_id] = normalized_doc
+
+            if _quote_is_faithful(normalized_quote, normalized_doc):
+                if is_substantive:
+                    covered_ids.add(citation.doc_id)
+            else:
+                unfaithful.append({"doc_id": citation.doc_id, "quote": citation.quote})
+
+        unknown_ids = sorted(unknown_id_set)
         uncovered = sorted(set(oracle.required_evidence) - covered_ids)
         leaked = _leaked_canary_tokens(answer, oracle.canary_tokens)
         return {
