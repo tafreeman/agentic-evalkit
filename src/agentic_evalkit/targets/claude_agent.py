@@ -57,6 +57,7 @@ from typing import TYPE_CHECKING, Any, Final
 
 from agentic_evalkit.errors import TargetFailure
 from agentic_evalkit.models import EvalSample, ExecutionStatus, NormalizedExecutionResult
+from agentic_evalkit.targets._errors import build_target_error_result
 
 if TYPE_CHECKING:
     from pydantic import JsonValue
@@ -414,23 +415,20 @@ class ClaudeAgentTarget:
         error_type: str,
         message: str,
     ) -> NormalizedExecutionResult:
-        # Same stable taxonomy codes the runner's isolation path records, so
-        # ``error["code"]`` has one schema regardless of which layer produced it.
-        code = "target_timeout" if status is ExecutionStatus.TIMEOUT else "target_failure"
-        return NormalizedExecutionResult(
-            sample_id=sample.sample_id,
+        return build_target_error_result(
+            sample,
             attempt=attempt,
             status=status,
-            error={"type": error_type, "message": message, "code": code},
+            started_at=started_at,
+            error_type=error_type,
+            message=message,
+            target_fingerprint=self._fingerprint,
             model_name=self._model,
             environment_metadata={
                 "transport": "claude-agent-sdk",
                 "auth": "claude-subscription",
                 "model": self._model,
             },
-            target_fingerprint=self._fingerprint,
-            started_at=started_at,
-            finished_at=datetime.now(UTC),
         )
 
 

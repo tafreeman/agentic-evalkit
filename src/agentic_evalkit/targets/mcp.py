@@ -70,6 +70,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Final, cast
 
 from agentic_evalkit.models import EvalSample, ExecutionStatus, NormalizedExecutionResult
+from agentic_evalkit.targets._errors import build_target_error_result
 from agentic_evalkit.targets.subprocess import (
     _DEFAULT_MAX_OUTPUT_BYTES,
     _DEFAULT_MAX_STDERR_BYTES,
@@ -718,32 +719,17 @@ class McpTarget:
         tool_calls: tuple[dict[str, "JsonValue"], ...] = (),
         environment_metadata: dict[str, "JsonValue"] | None = None,
     ) -> NormalizedExecutionResult:
-        # Same stable taxonomy codes the runner's isolation path records, so
-        # ``error["code"]`` has one schema regardless of the producing layer.
-        error: dict[str, JsonValue] = {
-            "type": error_type,
-            "code": ("target_timeout" if status is ExecutionStatus.TIMEOUT else "target_failure"),
-            "message": message,
-        }
-        error.update(extra or {})
-        if stderr_bytes:
-            # Turn the raw bytes into text so it reads naturally in
-            # reports. By the time execution reaches here, `stderr_bytes`
-            # has already been capped at `max_stderr_bytes`, so this
-            # cannot make the report unexpectedly huge.
-            error["stderr"] = stderr_bytes.decode("utf-8", errors="replace")
-        # `finished_at` is captured once and reused for the latency, so
-        # the two fields can never disagree.
-        finished_at = datetime.now(UTC)
-        return NormalizedExecutionResult(
-            sample_id=sample.sample_id,
+        return build_target_error_result(
+            sample,
             attempt=attempt,
-            tool_calls=tool_calls,
-            latency_ms=(finished_at - started_at).total_seconds() * _MS_PER_SECOND,
             status=status,
-            error=error,
-            environment_metadata=environment_metadata or {},
-            target_fingerprint=self._fingerprint,
             started_at=started_at,
-            finished_at=finished_at,
+            error_type=error_type,
+            message=message,
+            target_fingerprint=self._fingerprint,
+            stderr_bytes=stderr_bytes,
+            extra=extra,
+            tool_calls=tool_calls,
+            environment_metadata=environment_metadata,
+            include_latency=True,
         )
