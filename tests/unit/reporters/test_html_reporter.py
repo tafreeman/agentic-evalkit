@@ -173,3 +173,172 @@ def test_html_says_when_a_limit_stopped_the_run(
 
     assert "Stopped early." in content
     assert re.search(r"The tokens limit of\s+900 was reached at 912", content)
+
+
+# --- Sample inspector, toolbar, and extended XSS escaping -------------------
+
+
+def test_html_includes_search_sort_count_and_sample_inspector_fields(
+    tmp_path: Path, pass_error_timeout_and_provenance_run: EvalRunResult
+) -> None:
+    run = pass_error_timeout_and_provenance_run
+    rich_sample = run.samples[0].sample.model_copy(
+        update={
+            "input": {"question": "What is 6 * 7?"},
+            "reference": "42",
+        }
+    )
+    rich_exec = run.samples[0].execution.model_copy(
+        update={
+            "output": {"answer": "x" * 450},
+            "tool_calls": ({"name": "calculator", "arguments": {"expr": "6 * 7"}, "result": 42},),
+            "latency_ms": 1420.0,
+            "input_tokens": 120,
+            "output_tokens": 45,
+            "cost_usd": 0.0042,
+            "error": {"type": "Warning", "detail": "rate limit retry"},
+        }
+    )
+    run = run.model_copy(
+        update={
+            "samples": (
+                run.samples[0].model_copy(update={"sample": rich_sample, "execution": rich_exec}),
+                *run.samples[1:],
+            )
+        }
+    )
+
+    html_path = HtmlReporter().write(run, tmp_path / "run.html", generated_at="fixed")
+    content = html_path.read_text(encoding="utf-8")
+    visible_body, _, embedded = content.partition('<script id="embedded-run-data"')
+
+    assert 'id="sample-search"' in visible_body
+    assert 'id="sample-sort"' in visible_body
+    assert 'id="visible-count"' in visible_body
+    assert "1,420 ms" in visible_body
+    assert "165" in visible_body
+    assert "$0.0042" in visible_body
+    assert "..." in visible_body  # long output truncated cleanly in table preview
+    assert "What is 6 * 7?" in embedded
+    assert '"calculator"' in embedded
+    assert '"rate limit retry"' in embedded
+
+
+def test_html_escapes_script_payloads_in_prompt_reference_output_tools_and_error(
+    tmp_path: Path, pass_error_timeout_and_provenance_run: EvalRunResult
+) -> None:
+    run = pass_error_timeout_and_provenance_run
+    payload = "<script>window.__xss=1</script>"
+    malicious_sample = run.samples[0].sample.model_copy(
+        update={"input": {"prompt": payload}, "reference": payload}
+    )
+    malicious_exec = run.samples[0].execution.model_copy(
+        update={
+            "output": {"answer": payload},
+            "tool_calls": ({"name": payload, "arguments": {"x": payload}},),
+            "error": {"message": payload},
+        }
+    )
+    run = run.model_copy(
+        update={
+            "samples": (
+                run.samples[0].model_copy(
+                    update={"sample": malicious_sample, "execution": malicious_exec}
+                ),
+                *run.samples[1:],
+            )
+        }
+    )
+
+    html_path = HtmlReporter().write(run, tmp_path / "run.html", generated_at="fixed")
+    content = html_path.read_text(encoding="utf-8")
+    visible_body, _, embedded = content.partition('<script id="embedded-run-data"')
+
+    assert "<script>window.__xss=1</script>" not in visible_body
+    assert "&lt;script&gt;window.__xss=1&lt;/script&gt;" in visible_body
+    assert "</script>" not in embedded.split("</script>", 1)[0]
+    assert "<\\/script>" in embedded
+
+
+# --- Comparison HTML diff report --------------------------------------------
+
+
+def test_html_comparison_report_is_self_contained_deterministic_and_escapes_xss(
+    tmp_path: Path, pass_error_timeout_and_provenance_run: EvalRunResult
+) -> None:
+    from agentic_evalkit.models import GradeStatus
+    from agentic_evalkit.reporters import HtmlComparisonReporter
+    from agentic_evalkit.stats import compare_runs
+
+    left = pass_error_timeout_and_provenance_run
+    # Flip sample 0 from pass -> fail (regression) and inject XSS payload
+    xss = "<script>window.__diff_xss=1</script>"
+    assert left.samples[0].grade is not None
+    regressed_grade = left.samples[0].grade.model_copy(
+        update={"status": GradeStatus.FAIL, "score": 0.0, "evidence": {"reason": xss}}
+    )
+    regressed_exec = left.samples[0].execution.model_copy(
+        update={
+            "output": {"answer": xss},
+            "tool_calls": ({"name": xss},),
+            "error": {"detail": xss},
+            "latency_ms": 500.0,
+            "cost_usd": 0.01,
+        }
+    )
+    right = left.model_copy(
+        update={
+            "run_id": "run-002",
+            "samples": (
+                left.samples[0].model_copy(
+                    update={"execution": regressed_exec, "grade": regressed_grade}
+                ),
+                *left.samples[1:],
+            ),
+        }
+    )
+    comparison = compare_runs(left, right, bootstrap_samples=200, seed=7)
+    gate: dict[str, object] = {
+        "passed": False,
+        "mode": "ci",
+        "max_regression": 0.05,
+        "threshold": -0.05,
+        "observed": comparison.upper_percentile,
+    }
+
+    first = HtmlComparisonReporter().write(
+        left,
+        right,
+        comparison,
+        tmp_path / "diff1.html",
+        gate=gate,  # type: ignore[arg-type]
+        generated_at="fixed",
+    )
+    second = HtmlComparisonReporter().write(
+        left,
+        right,
+        comparison,
+        tmp_path / "diff2.html",
+        gate=gate,  # type: ignore[arg-type]
+        generated_at="fixed",
+    )
+    assert first.read_bytes() == second.read_bytes()
+
+    content = first.read_text(encoding="utf-8")
+    assert not _URL_PATTERN.search(content)
+    assert "http://" not in content
+    assert "https://" not in content
+    visible_body, _, embedded = content.partition('<script id="embedded-compare-data"')
+
+    assert "run-001" in visible_body
+    assert "run-002" in visible_body
+    assert "Regressions" in visible_body
+    assert "Improvements" in visible_body
+    assert "Regression Gate FAIL" in visible_body
+    assert 'data-filter="regression"' in visible_body
+    assert 'data-filter="improvement"' in visible_body
+    assert 'data-filter="unchanged"' in visible_body
+    assert 'data-filter="unpaired"' in visible_body
+    assert "<script>window.__diff_xss=1</script>" not in visible_body
+    assert "&lt;script&gt;window.__diff_xss=1&lt;/script&gt;" in visible_body
+    assert "<\\/script>" in embedded

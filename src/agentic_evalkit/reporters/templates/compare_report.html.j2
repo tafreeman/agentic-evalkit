@@ -1,0 +1,964 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Comparison: {{ left.run_id }} vs {{ right.run_id }}</title>
+<style>
+  :root {
+    --bg: #ffffff;
+    --surface-low: #edf4ff;
+    --surface-subtle: #f7f9ff;
+    --surface-hover: #e7eff9;
+    --border: #c5c6cb;
+    --border-soft: #dbe3ee;
+    --text: #151c24;
+    --text-muted: #45474b;
+    --primary: #090d12;
+    --primary-container: #1f2328;
+    --on-primary: #ffffff;
+    --pass-fg: #006e2a;
+    --pass-bg: #e1f8e4;
+    --pass-border: #8fd998;
+    --fail-fg: #93000a;
+    --fail-bg: #ffdad6;
+    --fail-border: #f0a49e;
+    --partial-fg: #7a4b00;
+    --partial-bg: #fff1cc;
+    --partial-border: #e6c675;
+    --muted-fg: #45474b;
+    --muted-bg: #e7eff9;
+    --muted-border: #c5c6cb;
+    --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--font-sans);
+    font-size: 14px;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+  }
+  .tabular-nums { font-variant-numeric: tabular-nums; }
+  .mono { font-family: var(--font-mono); font-size: 12px; }
+  main {
+    max-width: 1440px;
+    margin: 0 auto;
+    padding: 20px 24px 48px;
+  }
+  .header-top {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 12px;
+  }
+  .title-group {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+  }
+  h1 {
+    margin: 0;
+    font-size: 24px;
+    line-height: 32px;
+    font-weight: 600;
+    letter-spacing: -0.02em;
+    color: var(--primary);
+  }
+  h1 .run-id {
+    font-family: var(--font-mono);
+    font-size: 20px;
+    font-weight: 600;
+  }
+  .offline-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 2px 10px;
+    border-radius: 999px;
+    background: var(--surface-low);
+    border: 1px solid var(--border);
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--text-muted);
+  }
+  .dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 999px;
+    display: inline-block;
+    background: currentColor;
+  }
+  .dot-pass { background: var(--pass-fg); }
+  .dot-fail { background: var(--fail-fg); }
+  .dot-partial { background: var(--partial-fg); }
+  .dot-muted { background: var(--muted-fg); }
+  .compare-badge {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 12px;
+    border-radius: 6px;
+    background: var(--surface-low);
+    border: 1px solid var(--border);
+    font-size: 12px;
+  }
+  .delta-neg { color: var(--fail-fg); font-weight: 600; }
+  .delta-pos { color: var(--pass-fg); font-weight: 600; }
+  .delta-zero { color: var(--text-muted); font-weight: 600; }
+  .meta-strip {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 14px;
+    padding: 8px 12px;
+    background: var(--surface-low);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    font-size: 12px;
+    margin-bottom: 12px;
+  }
+  .meta-item { display: inline-flex; align-items: center; gap: 5px; }
+  .meta-label { color: var(--text-muted); }
+  .meta-value { font-family: var(--font-mono); font-weight: 500; color: var(--text); }
+  .meta-sep { color: var(--border); user-select: none; }
+  .noscript-banner, .notice-banner {
+    margin: 0 0 12px;
+    padding: 10px 12px;
+    border-radius: 6px;
+    background: var(--partial-bg);
+    border: 1px solid var(--partial-border);
+    color: var(--partial-fg);
+    font-size: 13px;
+  }
+  .cards-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+    gap: 10px;
+    margin-bottom: 14px;
+  }
+  .stat-card {
+    padding: 12px 14px;
+    background: var(--surface-subtle);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+  }
+  .stat-card.card-reg { background: #fff4f3; border-color: var(--fail-border); }
+  .stat-card.card-imp { background: #f2fbf3; border-color: var(--pass-border); }
+  .stat-label {
+    font-size: 11px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--text-muted);
+    margin-bottom: 4px;
+  }
+  .stat-value {
+    font-family: var(--font-mono);
+    font-size: 20px;
+    font-weight: 600;
+    color: var(--text);
+    font-variant-numeric: tabular-nums;
+  }
+  .stat-sub {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--text-muted);
+    margin-top: 2px;
+  }
+  .toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin: 14px 0 12px;
+  }
+  .filter-group {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+  }
+  .filter-button {
+    height: 28px;
+    padding: 0 11px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: var(--bg);
+    color: var(--text-muted);
+    font-family: var(--font-sans);
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .filter-button:hover { background: var(--surface-low); color: var(--text); }
+  .filter-button[aria-pressed="true"] {
+    background: var(--primary-container);
+    border-color: var(--primary-container);
+    color: var(--on-primary);
+  }
+  .controls-right {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+  }
+  .search-wrap { position: relative; display: inline-flex; align-items: center; }
+  .search-icon {
+    position: absolute;
+    left: 10px;
+    width: 14px;
+    height: 14px;
+    color: var(--text-muted);
+    pointer-events: none;
+  }
+  .search-input {
+    height: 32px;
+    width: 290px;
+    padding: 0 10px 0 30px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--font-sans);
+    font-size: 12px;
+  }
+  .sort-select {
+    height: 32px;
+    padding: 0 10px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--font-sans);
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .visible-count {
+    font-size: 12px;
+    color: var(--text-muted);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  .table-card {
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--bg);
+    overflow: hidden;
+  }
+  .table-scroll { overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; text-align: left; }
+  thead tr { background: var(--surface-low); border-bottom: 1px solid var(--border); }
+  th {
+    padding: 8px 12px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text-muted);
+    white-space: nowrap;
+    user-select: none;
+  }
+  th.num, td.num { text-align: right; font-variant-numeric: tabular-nums; }
+  tbody tr.diff-row {
+    border-bottom: 1px solid var(--border-soft);
+    cursor: pointer;
+  }
+  tbody tr.diff-row:hover { background: var(--surface-subtle); }
+  tbody tr.diff-row.is-expanded { background: var(--surface-low); }
+  tbody tr.is-hidden { display: none; }
+  td { padding: 8px 12px; vertical-align: middle; font-size: 12px; }
+  .sample-cell {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-family: var(--font-mono);
+    font-weight: 600;
+    white-space: nowrap;
+  }
+  .chevron {
+    display: inline-block;
+    width: 14px;
+    text-align: center;
+    color: var(--text-muted);
+    font-size: 11px;
+    transition: transform 0.12s ease;
+  }
+  tr.is-expanded .chevron { transform: rotate(90deg); }
+  .attempt-tag {
+    font-size: 10px;
+    font-weight: 600;
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: var(--surface-hover);
+    color: var(--text-muted);
+  }
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 600;
+    text-transform: capitalize;
+    white-space: nowrap;
+  }
+  .trans-regression { background: var(--fail-bg); color: var(--fail-fg); }
+  .trans-improvement { background: var(--pass-bg); color: var(--pass-fg); }
+  .trans-unchanged { background: var(--muted-bg); color: var(--muted-fg); }
+  .trans-left_only, .trans-right_only { background: var(--partial-bg); color: var(--partial-fg); }
+  .status-pass { background: var(--pass-bg); color: var(--pass-fg); }
+  .status-fail, .status-error { background: var(--fail-bg); color: var(--fail-fg); }
+  .status-partial, .status-timeout { background: var(--partial-bg); color: var(--partial-fg); }
+  .status-cancelled, .status-abstain, .status-unavailable, .status-none { background: var(--muted-bg); color: var(--muted-fg); }
+  .preview-cell {
+    font-family: var(--font-mono);
+    color: var(--text-muted);
+    max-width: 360px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .drawer-row td { padding: 0; border-bottom: 1px solid var(--border); background: var(--bg); }
+  .drawer-shell { border-left: 3px solid var(--primary-container); background: var(--bg); }
+  .drawer-header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 0 16px;
+    border-bottom: 1px solid var(--border-soft);
+    background: var(--surface-subtle);
+  }
+  .drawer-tabs { display: flex; flex-wrap: wrap; align-items: center; gap: 18px; }
+  .drawer-tab {
+    background: none;
+    border: none;
+    border-bottom: 2px solid transparent;
+    padding: 10px 0;
+    font-family: var(--font-sans);
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--text-muted);
+    cursor: pointer;
+  }
+  .drawer-tab:hover { color: var(--text); }
+  .drawer-tab[aria-selected="true"] {
+    color: var(--primary);
+    font-weight: 600;
+    border-bottom-color: var(--primary);
+  }
+  .drawer-panel { padding: 16px; }
+  .drawer-panel.is-hidden { display: none; }
+  .two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  @media (max-width: 960px) { .two-col { grid-template-columns: 1fr; } }
+  .pane-stack { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+  .pane-heading {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 6px 10px;
+    background: var(--surface-low);
+    border: 1px solid var(--border-soft);
+    border-radius: 6px;
+    font-size: 12px;
+    font-weight: 600;
+  }
+  .block-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 6px;
+  }
+  .block-title { font-size: 12px; font-weight: 600; color: var(--text-muted); }
+  .block-badge { font-family: var(--font-mono); font-size: 11px; color: var(--text-muted); }
+  pre.code-box {
+    margin: 0;
+    padding: 10px 12px;
+    background: var(--surface-low);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    line-height: 1.5;
+    color: var(--text);
+    white-space: pre-wrap;
+    word-break: break-word;
+    max-height: 360px;
+    overflow: auto;
+  }
+  pre.code-box.is-error {
+    background: #fff0ee;
+    border-color: var(--fail-border);
+    color: var(--fail-fg);
+  }
+  .empty-state {
+    padding: 16px;
+    text-align: center;
+    color: var(--text-muted);
+    font-size: 13px;
+    background: var(--surface-subtle);
+    border: 1px dashed var(--border);
+    border-radius: 6px;
+  }
+  #embedded-compare-data { display: none; }
+</style>
+</head>
+<body>
+<main>
+  <section>
+    <div class="header-top">
+      <div class="title-group">
+        <h1>Run Diff <span class="run-id">{{ left.run_id }}</span> &rarr; <span class="run-id">{{ right.run_id }}</span></h1>
+        <span class="offline-badge"><span class="dot dot-pass"></span>Offline Diff Report</span>
+      </div>
+      <div class="compare-badge tabular-nums">
+        <span style="color: var(--text-muted);">Pass rate delta:</span>
+        <span class="{% if comparison.estimate < 0 %}delta-neg{% elif comparison.estimate > 0 %}delta-pos{% else %}delta-zero{% endif %}">{{ "%+.2f%%"|format(comparison.estimate * 100) }}</span>
+        <span class="mono" style="color: var(--text-muted);">(95% CI [{{ "%+.2f%%"|format(comparison.lower_percentile * 100) }}, {{ "%+.2f%%"|format(comparison.upper_percentile * 100) }}])</span>
+      </div>
+    </div>
+
+    <noscript>
+      <p class="noscript-banner">
+        JavaScript is disabled: showing the full, unfiltered comparison table below.
+        Paired observations: {{ comparison.paired_count }}, Regressions: {{ diff_summary.regressions }},
+        Improvements: {{ diff_summary.improvements }}, Unchanged: {{ diff_summary.unchanged }},
+        Unpaired: {{ diff_summary.unpaired }}.
+      </p>
+    </noscript>
+
+    <div class="meta-strip">
+      <span class="meta-item"><span class="meta-label">Dataset:</span> <span class="meta-value">{{ right.resolved_dataset.dataset_id }} @ {{ right.resolved_dataset.revision }}</span></span>
+      <span class="meta-sep">|</span>
+      <span class="meta-item"><span class="meta-label">Adapter:</span> <span class="meta-value">{{ right.manifest.adapter }}</span></span>
+      <span class="meta-sep">|</span>
+      <span class="meta-item"><span class="meta-label">Grader:</span> <span class="meta-value">{{ right.manifest.grader }}</span></span>
+      <span class="meta-sep">|</span>
+      <span class="meta-item"><span class="meta-label">Target:</span> <span class="meta-value">{{ right.manifest.target_name }}</span></span>
+      <span class="meta-sep">|</span>
+      <span class="meta-item"><span class="meta-label">Bootstrap seed:</span> <span class="meta-value">{{ comparison.seed }}</span></span>
+      <span class="meta-sep">|</span>
+      <span class="meta-item"><span class="meta-label">Generated:</span> <span class="meta-value">{{ generated_at }}</span></span>
+    </div>
+
+    {% if comparison.waived_provenance_fields %}
+    <p class="notice-banner">
+      <strong>Cross-environment comparison:</strong> waived provenance fields: {{ comparison.waived_provenance_fields | join(", ") }}.
+    </p>
+    {% endif %}
+
+    {% if gate %}
+    <p class="notice-banner" style="{% if gate.passed %}background: var(--pass-bg); border-color: var(--pass-border); color: var(--pass-fg);{% else %}background: var(--fail-bg); border-color: var(--fail-border); color: var(--fail-fg);{% endif %}">
+      <strong>Regression Gate {{ "PASS" if gate.passed else "FAIL" }}:</strong>
+      mode={{ gate.mode }}, observed={{ "%.4f"|format(gate.observed) }}, threshold&gt;={{ "%.4f"|format(gate.threshold) }} (max_regression={{ "%.4f"|format(gate.max_regression) }}).
+    </p>
+    {% endif %}
+
+    <div class="cards-grid">
+      <div class="stat-card">
+        <div class="stat-label">Pass Rate Delta</div>
+        <div class="stat-value {% if comparison.estimate < 0 %}delta-neg{% elif comparison.estimate > 0 %}delta-pos{% else %}delta-zero{% endif %}">{{ "%+.4f"|format(comparison.estimate) }}</div>
+        <div class="stat-sub">95% CI [{{ "%.4f"|format(comparison.lower_percentile) }}, {{ "%.4f"|format(comparison.upper_percentile) }}]</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">Paired Observations</div>
+        <div class="stat-value">{{ comparison.paired_count }}</div>
+        <div class="stat-sub">{{ comparison.sample_count }} distinct samples</div>
+      </div>
+      <div class="stat-card card-reg">
+        <div class="stat-label">Regressions</div>
+        <div class="stat-value delta-neg">{{ diff_summary.regressions }}</div>
+        <div class="stat-sub">pass &rarr; non-pass</div>
+      </div>
+      <div class="stat-card card-imp">
+        <div class="stat-label">Improvements</div>
+        <div class="stat-value delta-pos">{{ diff_summary.improvements }}</div>
+        <div class="stat-sub">non-pass &rarr; pass</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">Unchanged</div>
+        <div class="stat-value">{{ diff_summary.unchanged }}</div>
+        <div class="stat-sub">same pass/fail status</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">Unpaired</div>
+        <div class="stat-value">{{ diff_summary.unpaired }}</div>
+        <div class="stat-sub">left-only: {{ diff_summary.left_only }}, right-only: {{ diff_summary.right_only }}</div>
+      </div>
+    </div>
+  </section>
+
+  <section class="toolbar">
+    <div class="filter-group" id="transition-filter-bar" role="group" aria-label="Filter diff entries by transition">
+      <button type="button" class="filter-button" data-filter="all" aria-pressed="true">All ({{ diff_rows|length }})</button>
+      <button type="button" class="filter-button" data-filter="regression" aria-pressed="false">Regressions ({{ diff_summary.regressions }})</button>
+      <button type="button" class="filter-button" data-filter="improvement" aria-pressed="false">Improvements ({{ diff_summary.improvements }})</button>
+      <button type="button" class="filter-button" data-filter="unchanged" aria-pressed="false">Unchanged ({{ diff_summary.unchanged }})</button>
+      <button type="button" class="filter-button" data-filter="unpaired" aria-pressed="false">Unpaired ({{ diff_summary.unpaired }})</button>
+    </div>
+
+    <div class="controls-right">
+      <div class="search-wrap">
+        <svg class="search-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+          <circle cx="7" cy="7" r="4.8"></circle>
+          <line x1="10.6" y1="10.6" x2="14" y2="14"></line>
+        </svg>
+        <input id="diff-search" class="search-input" type="search" placeholder="Search sample ID, prompt, output, or error..." aria-label="Search comparison entries">
+      </div>
+      <select id="diff-sort" class="sort-select" aria-label="Sort comparison entries">
+        <option value="default">Sort: Sample ID asc</option>
+        <option value="transition:asc">Sort: Regressions first</option>
+        <option value="score_delta:asc">Sort: Score delta asc</option>
+        <option value="score_delta:desc">Sort: Score delta desc</option>
+        <option value="latency_delta:desc">Sort: Latency delta desc</option>
+        <option value="cost_delta:desc">Sort: Cost delta desc</option>
+      </select>
+      <span id="visible-count" class="visible-count">Showing {{ diff_rows|length }} of {{ diff_rows|length }} entries</span>
+    </div>
+  </section>
+
+  <section class="table-card">
+    <div class="table-scroll">
+      <table id="diff-table">
+        <thead>
+          <tr>
+            <th>Sample</th>
+            <th>Transition</th>
+            <th>Baseline &rarr; Candidate</th>
+            <th class="num">Score &Delta;</th>
+            <th class="num">Latency &Delta;</th>
+            <th class="num">Cost &Delta;</th>
+            <th>Candidate Output Preview</th>
+          </tr>
+        </thead>
+        <tbody id="diff-tbody">
+          {% for row in diff_rows %}
+          <tr class="diff-row"
+              tabindex="0"
+              role="button"
+              aria-expanded="false"
+              data-row-index="{{ loop.index0 }}"
+              data-left-index="{{ row.left_index }}"
+              data-right-index="{{ row.right_index }}"
+              data-sample-id="{{ row.sample_id }}"
+              data-transition="{{ row.transition }}"
+              data-score-delta="{{ row.score_delta if row.score_delta is not none else '' }}"
+              data-latency-delta="{{ row.latency_delta_ms if row.latency_delta_ms is not none else '' }}"
+              data-cost-delta="{{ row.cost_delta_usd if row.cost_delta_usd is not none else '' }}">
+            <td>
+              <span class="sample-cell">
+                <span class="chevron" aria-hidden="true">&#9656;</span>
+                <span>{{ row.sample_id }}</span>
+                {% if left.manifest.attempts > 1 or right.manifest.attempts > 1 or row.attempt > 1 %}
+                <span class="attempt-tag">#{{ row.attempt }}</span>
+                {% endif %}
+              </span>
+            </td>
+            <td><span class="pill trans-{{ row.transition }}">{{ row.transition | replace("_", " ") }}</span></td>
+            <td style="white-space: nowrap;">
+              <span class="pill status-{{ row.left_outcome or 'none' }}">{{ row.left_outcome or "missing" }}</span>
+              <span style="color: var(--text-muted); margin: 0 4px;">&rarr;</span>
+              <span class="pill status-{{ row.right_outcome or 'none' }}">{{ row.right_outcome or "missing" }}</span>
+            </td>
+            <td class="num mono {% if row.score_delta is not none and row.score_delta < 0 %}delta-neg{% elif row.score_delta is not none and row.score_delta > 0 %}delta-pos{% endif %}">
+              {{ "%+.2f"|format(row.score_delta) if row.score_delta is not none else "-" }}
+            </td>
+            <td class="num mono">
+              {{ "{:+,.0f} ms".format(row.latency_delta_ms) if row.latency_delta_ms is not none else "-" }}
+            </td>
+            <td class="num mono">
+              {{ "{:+.4f}".format(row.cost_delta_usd) if row.cost_delta_usd is not none else "-" }}
+            </td>
+            <td class="preview-cell">{{ row.right_output_preview if row.right_index >= 0 else row.left_output_preview }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+</main>
+
+<script id="embedded-compare-data" type="application/json">{{ compare_json | safe }}</script>
+<script>
+(function () {
+  "use strict";
+
+  var dataEl = document.getElementById("embedded-compare-data");
+  var payload = dataEl ? JSON.parse(dataEl.textContent || "{}") : {};
+  var leftSamples = payload.left && Array.isArray(payload.left.samples) ? payload.left.samples : [];
+  var rightSamples = payload.right && Array.isArray(payload.right.samples) ? payload.right.samples : [];
+  var leftRunId = payload.left ? payload.left.run_id : "baseline";
+  var rightRunId = payload.right ? payload.right.run_id : "candidate";
+
+  var tbody = document.getElementById("diff-tbody");
+  var rows = Array.prototype.slice.call(tbody.querySelectorAll("tr.diff-row"));
+  var filterButtons = Array.prototype.slice.call(document.querySelectorAll(".filter-button"));
+  var searchInput = document.getElementById("diff-search");
+  var sortSelect = document.getElementById("diff-sort");
+  var visibleCountEl = document.getElementById("visible-count");
+
+  var activeFilter = "all";
+  var searchQuery = "";
+  var sortSpec = "default";
+  var expandedDrawers = {};
+
+  var transitionRank = {
+    regression: 0,
+    improvement: 1,
+    left_only: 2,
+    right_only: 3,
+    unchanged: 4
+  };
+
+  function safeStringify(val) {
+    if (val === null || val === undefined) { return ""; }
+    if (typeof val === "string") { return val; }
+    try { return JSON.stringify(val, null, 2); } catch (_err) { return String(val); }
+  }
+
+  function formatOutputText(outputObj) {
+    if (outputObj === null || outputObj === undefined) { return "-"; }
+    if (typeof outputObj === "string") { return outputObj; }
+    if (typeof outputObj === "object" && !Array.isArray(outputObj)) {
+      var keys = Object.keys(outputObj);
+      if (keys.length === 1 && typeof outputObj[keys[0]] === "string") {
+        return outputObj[keys[0]];
+      }
+      if (typeof outputObj.text === "string") { return outputObj.text; }
+      if (typeof outputObj.answer === "string") { return outputObj.answer; }
+    }
+    return safeStringify(outputObj);
+  }
+
+  function buildHaystack(row) {
+    var lIdx = Number(row.getAttribute("data-left-index"));
+    var rIdx = Number(row.getAttribute("data-right-index"));
+    var lEntry = lIdx >= 0 ? leftSamples[lIdx] : null;
+    var rEntry = rIdx >= 0 ? rightSamples[rIdx] : null;
+    var parts = [row.getAttribute("data-sample-id") || "", row.getAttribute("data-transition") || ""];
+    [lEntry, rEntry].forEach(function (entry) {
+      if (!entry) { return; }
+      if (entry.sample) {
+        parts.push(safeStringify(entry.sample.input));
+        if (entry.sample.reference) { parts.push(entry.sample.reference); }
+      }
+      if (entry.execution) {
+        parts.push(safeStringify(entry.execution.output));
+        if (entry.execution.error) { parts.push(safeStringify(entry.execution.error)); }
+      }
+      if (entry.grade && entry.grade.evidence) {
+        parts.push(safeStringify(entry.grade.evidence));
+      }
+    });
+    return parts.join("\n").toLowerCase();
+  }
+
+  var searchCache = rows.map(buildHaystack);
+
+  function el(tag, className, text) {
+    var node = document.createElement(tag);
+    if (className) { node.className = className; }
+    if (text !== undefined && text !== null) { node.textContent = String(text); }
+    return node;
+  }
+
+  function codeBlock(title, badge, content, isError) {
+    var wrap = el("div");
+    var header = el("div", "block-header");
+    header.appendChild(el("span", "block-title", title));
+    if (badge) { header.appendChild(el("span", "block-badge", badge)); }
+    wrap.appendChild(header);
+    wrap.appendChild(el("pre", isError ? "code-box is-error" : "code-box", content));
+    return wrap;
+  }
+
+  function sidePane(sideLabel, runId, entry, sectionBuilder) {
+    var pane = el("div", "pane-stack");
+    var head = el("div", "pane-heading");
+    head.appendChild(el("span", "", sideLabel + " (" + runId + ")"));
+    if (entry && entry.grade) {
+      head.appendChild(el("span", "pill status-" + entry.grade.status, entry.grade.status));
+    } else if (entry && entry.execution) {
+      head.appendChild(el("span", "pill status-" + entry.execution.status, entry.execution.status));
+    } else {
+      head.appendChild(el("span", "pill status-none", "missing"));
+    }
+    pane.appendChild(head);
+    if (!entry) {
+      pane.appendChild(el("div", "empty-state", "Observation not present in " + sideLabel.toLowerCase() + " run."));
+    } else {
+      sectionBuilder(pane, entry);
+    }
+    return pane;
+  }
+
+  function buildDrawerRow(row) {
+    var rowIdx = Number(row.getAttribute("data-row-index"));
+    var lIdx = Number(row.getAttribute("data-left-index"));
+    var rIdx = Number(row.getAttribute("data-right-index"));
+    var lEntry = lIdx >= 0 ? leftSamples[lIdx] : null;
+    var rEntry = rIdx >= 0 ? rightSamples[rIdx] : null;
+    var sampleId = row.getAttribute("data-sample-id") || "";
+
+    var tr = el("tr", "drawer-row");
+    tr.setAttribute("data-drawer-for", String(rowIdx));
+    var td = el("td");
+    td.colSpan = 7;
+    var shell = el("div", "drawer-shell");
+
+    var header = el("div", "drawer-header");
+    var tabList = el("div", "drawer-tabs");
+    tabList.setAttribute("role", "tablist");
+    var tabs = [
+      { id: "side", label: "Side-by-Side Output & Evidence" },
+      { id: "prompt", label: "Prompt & Reference" },
+      { id: "tools", label: "Tool Calls" },
+      { id: "telemetry", label: "Telemetry" },
+      { id: "error", label: "Error Details" }
+    ];
+    var panels = {};
+    var tabButtons = [];
+
+    function selectTab(tabId) {
+      tabButtons.forEach(function (btn) {
+        btn.setAttribute("aria-selected", String(btn.getAttribute("data-tab") === tabId));
+      });
+      Object.keys(panels).forEach(function (k) {
+        panels[k].classList.toggle("is-hidden", k !== tabId);
+      });
+    }
+
+    tabs.forEach(function (t, i) {
+      var btn = el("button", "drawer-tab", t.label);
+      btn.type = "button";
+      btn.setAttribute("role", "tab");
+      btn.setAttribute("data-tab", t.id);
+      btn.setAttribute("aria-selected", String(i === 0));
+      btn.addEventListener("click", function (ev) {
+        ev.stopPropagation();
+        selectTab(t.id);
+      });
+      tabButtons.push(btn);
+      tabList.appendChild(btn);
+    });
+
+    header.appendChild(tabList);
+    header.appendChild(el("span", "mono", "Sample ID: " + sampleId));
+    shell.appendChild(header);
+
+    // Tab 1: Side-by-Side Output & Evidence
+    var sidePanel = el("div", "drawer-panel");
+    var sideGrid = el("div", "two-col");
+    function renderOutputEvidence(pane, entry) {
+      var exec = entry.execution || {};
+      var grade = entry.grade || null;
+      pane.appendChild(codeBlock("Output", exec.status || "", formatOutputText(exec.output), false));
+      var scoreText = grade && grade.score !== null && grade.score !== undefined ? "score " + Number(grade.score).toFixed(2) : "ungraded";
+      var isFail = grade && (grade.status === "fail" || grade.status === "error");
+      pane.appendChild(codeBlock("Grader Evidence", scoreText, grade && grade.evidence ? safeStringify(grade.evidence) : "{}", Boolean(isFail)));
+    }
+    sideGrid.appendChild(sidePane("Baseline", leftRunId, lEntry, renderOutputEvidence));
+    sideGrid.appendChild(sidePane("Candidate", rightRunId, rEntry, renderOutputEvidence));
+    sidePanel.appendChild(sideGrid);
+    panels.side = sidePanel;
+    shell.appendChild(sidePanel);
+
+    // Tab 2: Prompt & Reference
+    var promptPanel = el("div", "drawer-panel is-hidden");
+    var refEntry = rEntry || lEntry;
+    var promptStack = el("div", "pane-stack");
+    if (refEntry && refEntry.sample) {
+      promptStack.appendChild(codeBlock("Prompt (EvalSample.input)", "", safeStringify(refEntry.sample.input), false));
+      promptStack.appendChild(codeBlock("Reference Answer", "", refEntry.sample.reference !== null && refEntry.sample.reference !== undefined ? refEntry.sample.reference : "(none)", false));
+    } else {
+      promptStack.appendChild(el("div", "empty-state", "Prompt unavailable."));
+    }
+    promptPanel.appendChild(promptStack);
+    panels.prompt = promptPanel;
+    shell.appendChild(promptPanel);
+
+    // Tab 3: Tool Calls side-by-side
+    var toolsPanel = el("div", "drawer-panel is-hidden");
+    var toolsGrid = el("div", "two-col");
+    function renderTools(pane, entry) {
+      var calls = entry.execution && Array.isArray(entry.execution.tool_calls) ? entry.execution.tool_calls : [];
+      if (calls.length === 0) {
+        pane.appendChild(el("div", "empty-state", "No tool calls recorded."));
+      } else {
+        pane.appendChild(codeBlock("Tool Calls (" + calls.length + ")", "", safeStringify(calls), false));
+      }
+    }
+    toolsGrid.appendChild(sidePane("Baseline", leftRunId, lEntry, renderTools));
+    toolsGrid.appendChild(sidePane("Candidate", rightRunId, rEntry, renderTools));
+    toolsPanel.appendChild(toolsGrid);
+    panels.tools = toolsPanel;
+    shell.appendChild(toolsPanel);
+
+    // Tab 4: Telemetry side-by-side
+    var telPanel = el("div", "drawer-panel is-hidden");
+    var telGrid = el("div", "two-col");
+    function renderTel(pane, entry) {
+      var exec = entry.execution || {};
+      var summary = {
+        status: exec.status,
+        attempt: exec.attempt,
+        latency_ms: exec.latency_ms,
+        input_tokens: exec.input_tokens,
+        output_tokens: exec.output_tokens,
+        cost_usd: exec.cost_usd,
+        model_name: exec.model_name
+      };
+      pane.appendChild(codeBlock("Telemetry", "", safeStringify(summary), false));
+    }
+    telGrid.appendChild(sidePane("Baseline", leftRunId, lEntry, renderTel));
+    telGrid.appendChild(sidePane("Candidate", rightRunId, rEntry, renderTel));
+    telPanel.appendChild(telGrid);
+    panels.telemetry = telPanel;
+    shell.appendChild(telPanel);
+
+    // Tab 5: Error Details side-by-side
+    var errPanel = el("div", "drawer-panel is-hidden");
+    var errGrid = el("div", "two-col");
+    function renderErr(pane, entry) {
+      var err = entry.execution ? entry.execution.error : null;
+      if (err !== null && err !== undefined) {
+        pane.appendChild(codeBlock("Error Payload", entry.execution.status || "error", safeStringify(err), true));
+      } else {
+        pane.appendChild(el("div", "empty-state", "No execution error recorded."));
+      }
+    }
+    errGrid.appendChild(sidePane("Baseline", leftRunId, lEntry, renderErr));
+    errGrid.appendChild(sidePane("Candidate", rightRunId, rEntry, renderErr));
+    errPanel.appendChild(errGrid);
+    panels.error = errPanel;
+    shell.appendChild(errPanel);
+
+    td.appendChild(shell);
+    tr.appendChild(td);
+    return tr;
+  }
+
+  function toggleRow(row) {
+    var idx = Number(row.getAttribute("data-row-index"));
+    var existing = expandedDrawers[idx];
+    if (existing) {
+      existing.remove();
+      delete expandedDrawers[idx];
+      row.classList.remove("is-expanded");
+      row.setAttribute("aria-expanded", "false");
+      return;
+    }
+    var drawer = buildDrawerRow(row);
+    expandedDrawers[idx] = drawer;
+    row.classList.add("is-expanded");
+    row.setAttribute("aria-expanded", "true");
+    row.insertAdjacentElement("afterend", drawer);
+  }
+
+  function parseNumeric(row, attr) {
+    var raw = row.getAttribute(attr);
+    if (raw === null || raw === "") { return null; }
+    var num = Number(raw);
+    return isNaN(num) ? null : num;
+  }
+
+  function compareRows(a, b, spec) {
+    if (spec === "default") {
+      return Number(a.getAttribute("data-row-index")) - Number(b.getAttribute("data-row-index"));
+    }
+    if (spec === "transition:asc") {
+      var ar = transitionRank[a.getAttribute("data-transition")] !== undefined ? transitionRank[a.getAttribute("data-transition")] : 9;
+      var br = transitionRank[b.getAttribute("data-transition")] !== undefined ? transitionRank[b.getAttribute("data-transition")] : 9;
+      if (ar !== br) { return ar - br; }
+      return Number(a.getAttribute("data-row-index")) - Number(b.getAttribute("data-row-index"));
+    }
+    var parts = spec.split(":");
+    var attr = "data-" + parts[0].replace("_", "-");
+    var dir = parts[1] === "desc" ? -1 : 1;
+    var an = parseNumeric(a, attr);
+    var bn = parseNumeric(b, attr);
+    if (an === null && bn === null) { return Number(a.getAttribute("data-row-index")) - Number(b.getAttribute("data-row-index")); }
+    if (an === null) { return 1; }
+    if (bn === null) { return -1; }
+    if (an !== bn) { return (an - bn) * dir; }
+    return Number(a.getAttribute("data-row-index")) - Number(b.getAttribute("data-row-index"));
+  }
+
+  function matchesTransition(trans, filter) {
+    if (filter === "all") { return true; }
+    if (filter === "unpaired") { return trans === "left_only" || trans === "right_only"; }
+    return trans === filter;
+  }
+
+  function renderTable() {
+    var ordered = rows.slice().sort(function (a, b) {
+      return compareRows(a, b, sortSpec);
+    });
+    var visible = 0;
+    var query = searchQuery.trim().toLowerCase();
+
+    ordered.forEach(function (row) {
+      var idx = Number(row.getAttribute("data-row-index"));
+      var trans = row.getAttribute("data-transition") || "";
+      var show = matchesTransition(trans, activeFilter) && (!query || (searchCache[idx] && searchCache[idx].indexOf(query) !== -1));
+      row.classList.toggle("is-hidden", !show);
+      tbody.appendChild(row);
+      if (expandedDrawers[idx]) {
+        expandedDrawers[idx].classList.toggle("is-hidden", !show);
+        tbody.appendChild(expandedDrawers[idx]);
+      }
+      if (show) { visible += 1; }
+    });
+
+    if (visibleCountEl) {
+      visibleCountEl.textContent = "Showing " + visible + " of " + rows.length + " entries";
+    }
+  }
+
+  rows.forEach(function (row) {
+    row.addEventListener("click", function () { toggleRow(row); });
+    row.addEventListener("keydown", function (ev) {
+      if (ev.key === "Enter" || ev.key === " ") {
+        ev.preventDefault();
+        toggleRow(row);
+      }
+    });
+  });
+
+  filterButtons.forEach(function (button) {
+    button.addEventListener("click", function () {
+      activeFilter = button.getAttribute("data-filter") || "all";
+      filterButtons.forEach(function (b) {
+        b.setAttribute("aria-pressed", String(b === button));
+      });
+      renderTable();
+    });
+  });
+
+  if (searchInput) {
+    searchInput.addEventListener("input", function () {
+      searchQuery = searchInput.value || "";
+      renderTable();
+    });
+  }
+
+  if (sortSelect) {
+    sortSelect.addEventListener("change", function () {
+      sortSpec = sortSelect.value || "default";
+      renderTable();
+    });
+  }
+})();
+</script>
+</body>
+</html>

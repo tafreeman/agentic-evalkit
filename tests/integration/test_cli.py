@@ -930,6 +930,153 @@ def test_compare_allow_cross_environment_still_gates_non_waivable_mismatch(
     assert "environment fingerprint" not in result.stdout
 
 
+def test_compare_html_format_writes_diff_report_and_redacts_both_runs(tmp_path: Path) -> None:
+    secret_left = "sk-live_abcDEF0123456789"
+    secret_right = "hf_AbCdEfGh0123456789"
+    left_run = _run_result(run_id="run-base", passed_flags=(True, False))
+    right_run = _run_result(run_id="run-cand", passed_flags=(False, True))
+
+    assert left_run.samples[0].grade is not None
+    assert right_run.samples[0].grade is not None
+    left_run = left_run.model_copy(
+        update={
+            "samples": (
+                left_run.samples[0].model_copy(
+                    update={
+                        "execution": left_run.samples[0].execution.model_copy(
+                            update={"output": {"answer": f"token={secret_left}"}}
+                        )
+                    }
+                ),
+                *left_run.samples[1:],
+            )
+        }
+    )
+    right_run = right_run.model_copy(
+        update={
+            "samples": (
+                right_run.samples[0].model_copy(
+                    update={
+                        "execution": right_run.samples[0].execution.model_copy(
+                            update={"output": {"answer": f"token={secret_right}"}}
+                        )
+                    }
+                ),
+                *right_run.samples[1:],
+            )
+        }
+    )
+
+    left_path = _write_run(tmp_path, "left", left_run)
+    right_path = _write_run(tmp_path, "right", right_run)
+    out_html = tmp_path / "diff.html"
+
+    result = runner.invoke(
+        app,
+        [
+            "compare",
+            str(left_path),
+            str(right_path),
+            "--bootstrap-samples",
+            "200",
+            "--seed",
+            "7",
+            "--format",
+            "html",
+            "--output",
+            str(out_html),
+        ],
+    )
+    assert result.exit_code == 0, result.stdout
+    assert out_html.exists()
+    content = out_html.read_text(encoding="utf-8")
+    assert "run-base" in content
+    assert "run-cand" in content
+    assert "http://" not in content
+    assert "https://" not in content
+    assert secret_left not in content
+    assert secret_right not in content
+
+
+def test_compare_html_enforces_provenance_gates_and_invalid_format(tmp_path: Path) -> None:
+    left_path = _write_run(
+        tmp_path, "left", _run_result(run_id="run-base", passed_flags=(True, True, True, True))
+    )
+    regressed_path = _write_run(
+        tmp_path,
+        "regressed",
+        _run_result(run_id="run-reg", passed_flags=(False, False, False, False)),
+    )
+    incompat_path = _write_run(
+        tmp_path, "incompat", _run_result(run_id="run-bad", dataset_revision="rev-other")
+    )
+
+    # Provenance mismatch still exits 2 and does not write output
+    missing_out = tmp_path / "should_not_exist.html"
+    incompat = runner.invoke(
+        app,
+        [
+            "compare",
+            str(left_path),
+            str(incompat_path),
+            "--format",
+            "html",
+            "--output",
+            str(missing_out),
+        ],
+    )
+    assert incompat.exit_code == 2
+    assert not missing_out.exists()
+
+    # Invalid format exits 2
+    bad_fmt = runner.invoke(
+        app, ["compare", str(left_path), str(regressed_path), "--format", "xml"]
+    )
+    assert bad_fmt.exit_code == 2
+
+    # Regression gate breach exits 6 while writing the HTML diff report
+    gate_fail_out = tmp_path / "gate_fail.html"
+    gate_fail = runner.invoke(
+        app,
+        [
+            "compare",
+            str(left_path),
+            str(regressed_path),
+            "--seed",
+            "0",
+            "--max-regression",
+            "0.05",
+            "--format",
+            "html",
+            "--output",
+            str(gate_fail_out),
+        ],
+    )
+    assert gate_fail.exit_code == 6, gate_fail.stdout
+    assert "gate: FAIL" in gate_fail.stdout
+    assert gate_fail_out.exists()
+    assert "Regression Gate FAIL" in gate_fail_out.read_text(encoding="utf-8")
+
+    # Passing gate with default output path exits 0
+    gate_pass = runner.invoke(
+        app,
+        [
+            "compare",
+            str(left_path),
+            str(left_path),
+            "--seed",
+            "0",
+            "--max-regression",
+            "0.05",
+            "--format",
+            "html",
+        ],
+    )
+    assert gate_pass.exit_code == 0, gate_pass.stdout
+    assert "gate: PASS" in gate_pass.stdout
+    assert (tmp_path / "left-vs-left.html").exists()
+
+
 # --- report (plan Task 14 Step 10) ------------------------------------------
 
 

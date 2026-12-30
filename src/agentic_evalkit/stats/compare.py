@@ -71,6 +71,7 @@ deterministic, i.e. reproducible).
 from __future__ import annotations
 
 import random
+from enum import StrEnum
 from typing import TYPE_CHECKING
 
 from agentic_evalkit.errors import IncompatibleRuns
@@ -88,6 +89,10 @@ __all__ = [
     "PROVENANCE_FIELDS_CHECKED",
     "WAIVABLE_SNAPSHOT_KEYS",
     "ComparisonResult",
+    "DiffTransition",
+    "RunDiffSummary",
+    "SampleDiffEntry",
+    "build_sample_diffs",
     "comparability_snapshot",
     "compare_runs",
 ]
@@ -235,6 +240,47 @@ class ComparisonResult(FrozenModel):
     policy that allows waiving these two fields."""
 
 
+class DiffTransition(StrEnum):
+    """Per-sample pass/fail transition classification between a baseline and candidate run."""
+
+    REGRESSION = "regression"
+    IMPROVEMENT = "improvement"
+    UNCHANGED = "unchanged"
+    LEFT_ONLY = "left_only"
+    RIGHT_ONLY = "right_only"
+
+
+class SampleDiffEntry(FrozenModel):
+    """Per-``(sample_id, attempt)`` comparison summary between baseline and candidate runs."""
+
+    sample_id: str
+    attempt: int
+    transition: DiffTransition
+    left_outcome: str | None = None
+    right_outcome: str | None = None
+    left_score: float | None = None
+    right_score: float | None = None
+    score_delta: float | None = None
+    latency_delta_ms: float | None = None
+    cost_delta_usd: float | None = None
+
+
+class RunDiffSummary(FrozenModel):
+    """Per-sample diff breakdown paired by ``(sample_id, attempt)`` across two runs."""
+
+    entries: tuple[SampleDiffEntry, ...]
+    regressions: int
+    improvements: int
+    unchanged: int
+    left_only: int
+    right_only: int
+
+    @property
+    def unpaired(self) -> int:
+        """Total observations present in only one of the two runs."""
+        return self.left_only + self.right_only
+
+
 def _describe_mismatches(
     left: EvalRunResult, right: EvalRunResult, *, allow_cross_environment: bool = False
 ) -> tuple[list[str], list[str]]:
@@ -358,6 +404,117 @@ def _index_by_sample_and_attempt(run: EvalRunResult) -> dict[tuple[str, int], bo
         (result.sample.sample_id, result.execution.attempt): _is_pass(result)
         for result in run.samples
     }
+
+
+def _sample_outcome(sample: SampleResult) -> str:
+    if sample.grade is not None:
+        return str(sample.grade.status.value)
+    return str(sample.execution.status.value)
+
+
+def _optional_delta(left_value: float | None, right_value: float | None) -> float | None:
+    if left_value is None or right_value is None:
+        return None
+    return right_value - left_value
+
+
+def build_sample_diffs(left: EvalRunResult, right: EvalRunResult) -> RunDiffSummary:
+    """Classify every ``(sample_id, attempt)`` across ``left`` and ``right``.
+
+    Paired observations are classified as:
+    - ``regression``: passed in ``left``, non-pass in ``right``.
+    - ``improvement``: non-pass in ``left``, passed in ``right``.
+    - ``unchanged``: both passed or both non-pass.
+
+    Observations present in only one run are classified as ``left_only`` or
+    ``right_only``. Entries are returned in deterministic ``(sample_id, attempt)``
+    order.
+    """
+    left_map: dict[tuple[str, int], SampleResult] = {
+        (item.sample.sample_id, item.execution.attempt): item for item in left.samples
+    }
+    right_map: dict[tuple[str, int], SampleResult] = {
+        (item.sample.sample_id, item.execution.attempt): item for item in right.samples
+    }
+
+    entries: list[SampleDiffEntry] = []
+    regressions = 0
+    improvements = 0
+    unchanged = 0
+    left_only = 0
+    right_only = 0
+
+    for key in sorted(set(left_map) | set(right_map)):
+        sample_id, attempt = key
+        left_item = left_map.get(key)
+        right_item = right_map.get(key)
+
+        if left_item is not None and right_item is not None:
+            left_pass = _is_pass(left_item)
+            right_pass = _is_pass(right_item)
+            if left_pass and not right_pass:
+                transition = DiffTransition.REGRESSION
+                regressions += 1
+            elif not left_pass and right_pass:
+                transition = DiffTransition.IMPROVEMENT
+                improvements += 1
+            else:
+                transition = DiffTransition.UNCHANGED
+                unchanged += 1
+            left_score = left_item.grade.score if left_item.grade is not None else None
+            right_score = right_item.grade.score if right_item.grade is not None else None
+            entries.append(
+                SampleDiffEntry(
+                    sample_id=sample_id,
+                    attempt=attempt,
+                    transition=transition,
+                    left_outcome=_sample_outcome(left_item),
+                    right_outcome=_sample_outcome(right_item),
+                    left_score=left_score,
+                    right_score=right_score,
+                    score_delta=_optional_delta(left_score, right_score),
+                    latency_delta_ms=_optional_delta(
+                        left_item.execution.latency_ms, right_item.execution.latency_ms
+                    ),
+                    cost_delta_usd=_optional_delta(
+                        left_item.execution.cost_usd, right_item.execution.cost_usd
+                    ),
+                )
+            )
+        elif left_item is not None:
+            left_only += 1
+            entries.append(
+                SampleDiffEntry(
+                    sample_id=sample_id,
+                    attempt=attempt,
+                    transition=DiffTransition.LEFT_ONLY,
+                    left_outcome=_sample_outcome(left_item),
+                    left_score=left_item.grade.score if left_item.grade is not None else None,
+                )
+            )
+        else:
+            right_only_item = right_map[key]
+            right_only += 1
+            entries.append(
+                SampleDiffEntry(
+                    sample_id=sample_id,
+                    attempt=attempt,
+                    transition=DiffTransition.RIGHT_ONLY,
+                    right_outcome=_sample_outcome(right_only_item),
+                    right_score=(
+                        right_only_item.grade.score if right_only_item.grade is not None else None
+                    ),
+                )
+            )
+
+    return RunDiffSummary(
+        entries=tuple(entries),
+        regressions=regressions,
+        improvements=improvements,
+        unchanged=unchanged,
+        left_only=left_only,
+        right_only=right_only,
+    )
 
 
 def compare_runs(

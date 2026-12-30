@@ -2,197 +2,1227 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Evaluation Run {{ run.run_id }}</title>
 <style>
   :root {
-    color-scheme: light dark;
-    --pass: #1a7f37;
-    --fail: #cf222e;
-    --partial: #9a6700;
-    --error: #cf222e;
-    --timeout: #9a6700;
-    --cancelled: #57606a;
-    --abstain: #57606a;
-    --unavailable: #57606a;
-    --border: #d0d7de;
+    --bg: #ffffff;
+    --surface-low: #edf4ff;
+    --surface-subtle: #f7f9ff;
+    --surface-hover: #e7eff9;
+    --border: #c5c6cb;
+    --border-soft: #dbe3ee;
+    --text: #151c24;
+    --text-muted: #45474b;
+    --primary: #090d12;
+    --primary-container: #1f2328;
+    --on-primary: #ffffff;
+    --pass-fg: #006e2a;
+    --pass-bg: #e1f8e4;
+    --pass-border: #8fd998;
+    --fail-fg: #93000a;
+    --fail-bg: #ffdad6;
+    --fail-border: #f0a49e;
+    --partial-fg: #7a4b00;
+    --partial-bg: #fff1cc;
+    --partial-border: #e6c675;
+    --muted-fg: #45474b;
+    --muted-bg: #e7eff9;
+    --muted-border: #c5c6cb;
+    --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
   }
+  * { box-sizing: border-box; }
   body {
-    font-family: -apple-system, "Segoe UI", Helvetica, Arial, sans-serif;
-    margin: 2rem;
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--font-sans);
+    font-size: 14px;
     line-height: 1.5;
-    color: #1f2328;
+    -webkit-font-smoothing: antialiased;
   }
-  h1, h2 { border-bottom: 1px solid var(--border); padding-bottom: 0.3rem; }
-  .meta-grid {
+  .tabular-nums { font-variant-numeric: tabular-nums; }
+  .mono { font-family: var(--font-mono); font-size: 12px; }
+  main {
+    max-width: 1440px;
+    margin: 0 auto;
+    padding: 20px 24px 48px;
+  }
+  .header-top {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 12px;
+  }
+  .title-group {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+  }
+  h1 {
+    margin: 0;
+    font-size: 24px;
+    line-height: 32px;
+    font-weight: 600;
+    letter-spacing: -0.02em;
+    color: var(--primary);
+  }
+  h1 .run-id {
+    font-family: var(--font-mono);
+    font-size: 22px;
+    font-weight: 600;
+  }
+  .offline-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 2px 10px;
+    border-radius: 999px;
+    background: var(--surface-low);
+    border: 1px solid var(--border);
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--text-muted);
+  }
+  .dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 999px;
+    display: inline-block;
+    background: currentColor;
+  }
+  .dot-pass { background: var(--pass-fg); }
+  .dot-fail { background: var(--fail-fg); }
+  .dot-partial { background: var(--partial-fg); }
+  .dot-muted { background: var(--muted-fg); }
+  .meta-strip {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 14px;
+    padding: 8px 12px;
+    background: var(--surface-low);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    font-size: 12px;
+    margin-bottom: 10px;
+  }
+  .meta-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .meta-label { color: var(--text-muted); }
+  .meta-value {
+    font-family: var(--font-mono);
+    font-weight: 500;
+    color: var(--text);
+  }
+  .meta-sep { color: var(--border); user-select: none; }
+  details.meta-extra {
+    margin-bottom: 12px;
+    font-size: 12px;
+    color: var(--text-muted);
+  }
+  details.meta-extra summary {
+    cursor: pointer;
+    font-weight: 500;
+    user-select: none;
+  }
+  .meta-extra-grid {
     display: grid;
     grid-template-columns: max-content 1fr;
-    gap: 0.25rem 1rem;
-    margin-bottom: 1.5rem;
+    gap: 4px 14px;
+    margin: 8px 0 0;
+    padding: 10px 12px;
+    background: var(--surface-subtle);
+    border: 1px solid var(--border-soft);
+    border-radius: 6px;
   }
-  .meta-grid dt { font-weight: 600; }
-  .counts { display: flex; flex-wrap: wrap; gap: 0.75rem; margin-bottom: 1rem; }
+  .meta-extra-grid dt { font-weight: 600; color: var(--text-muted); }
+  .meta-extra-grid dd { margin: 0; font-family: var(--font-mono); color: var(--text); word-break: break-all; }
+  .halt-banner {
+    margin: 0 0 12px;
+    padding: 10px 12px;
+    border-radius: 6px;
+    background: var(--partial-bg);
+    border: 1px solid var(--partial-border);
+    color: var(--partial-fg);
+    font-size: 13px;
+  }
+  .noscript-banner {
+    margin: 0 0 12px;
+    padding: 10px 12px;
+    border-radius: 6px;
+    background: var(--surface-low);
+    border: 1px solid var(--border);
+    color: var(--text-muted);
+    font-size: 13px;
+  }
+  .chips-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 12px;
+  }
   .count-chip {
-    border: 1px solid var(--border);
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 10px;
     border-radius: 999px;
-    padding: 0.25rem 0.75rem;
-    font-size: 0.9rem;
+    border: 1px solid var(--muted-border);
+    background: var(--muted-bg);
+    color: var(--muted-fg);
+    font-size: 12px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
   }
-  table { border-collapse: collapse; width: 100%; margin-bottom: 2rem; }
-  th, td {
-    border: 1px solid var(--border);
-    padding: 0.4rem 0.6rem;
-    text-align: left;
-    vertical-align: top;
+  .count-chip.chip-pass {
+    background: var(--pass-bg);
+    border-color: var(--pass-border);
+    color: var(--pass-fg);
   }
-  th { background: rgba(130, 130, 130, 0.08); }
-  .status-pass { color: var(--pass); font-weight: 600; }
-  .status-fail { color: var(--fail); font-weight: 600; }
-  .status-partial { color: var(--partial); font-weight: 600; }
-  .status-error { color: var(--error); font-weight: 600; }
-  .status-timeout { color: var(--timeout); font-weight: 600; }
-  .status-cancelled { color: var(--cancelled); font-weight: 600; }
-  .status-abstain { color: var(--abstain); font-weight: 600; }
-  .status-unavailable { color: var(--unavailable); font-weight: 600; }
-  .filter-bar { margin-bottom: 1rem; }
+  .count-chip.chip-fail {
+    background: var(--fail-bg);
+    border-color: var(--fail-border);
+    color: var(--fail-fg);
+  }
+  .count-chip.chip-partial {
+    background: var(--partial-bg);
+    border-color: var(--partial-border);
+    color: var(--partial-fg);
+  }
+  .uncertainty-section {
+    margin-bottom: 14px;
+  }
+  .section-label {
+    font-size: 11px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--text-muted);
+    margin: 0 0 6px;
+  }
+  .toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin: 14px 0 12px;
+  }
+  .filter-group {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+  }
   .filter-button {
+    height: 28px;
+    padding: 0 11px;
+    border-radius: 999px;
     border: 1px solid var(--border);
-    background: transparent;
-    border-radius: 4px;
-    padding: 0.3rem 0.6rem;
-    margin-right: 0.4rem;
+    background: var(--bg);
+    color: var(--text-muted);
+    font-family: var(--font-sans);
+    font-size: 12px;
+    font-weight: 600;
     cursor: pointer;
-    font-size: 0.85rem;
+    transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
   }
-  .filter-button[aria-pressed="true"] { background: rgba(130, 130, 130, 0.18); }
-  tr[data-outcome].is-hidden { display: none; }
-  pre.evidence { white-space: pre-wrap; word-break: break-word; margin: 0; font-size: 0.85rem; }
-  noscript p { font-style: italic; }
+  .filter-button:hover {
+    background: var(--surface-low);
+    color: var(--text);
+  }
+  .filter-button[aria-pressed="true"] {
+    background: var(--primary-container);
+    border-color: var(--primary-container);
+    color: var(--on-primary);
+  }
+  .controls-right {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+  }
+  .search-wrap {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+  }
+  .search-icon {
+    position: absolute;
+    left: 10px;
+    width: 14px;
+    height: 14px;
+    color: var(--text-muted);
+    pointer-events: none;
+  }
+  .search-input {
+    height: 32px;
+    width: 290px;
+    padding: 0 10px 0 30px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--font-sans);
+    font-size: 12px;
+  }
+  .search-input:focus, .sort-select:focus {
+    outline: 2px solid var(--primary-container);
+    outline-offset: -1px;
+  }
+  .sort-select {
+    height: 32px;
+    padding: 0 10px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--font-sans);
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .visible-count {
+    font-size: 12px;
+    color: var(--text-muted);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  .table-card {
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--bg);
+    overflow: hidden;
+  }
+  .table-scroll {
+    overflow-x: auto;
+  }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    text-align: left;
+  }
+  thead tr {
+    background: var(--surface-low);
+    border-bottom: 1px solid var(--border);
+  }
+  th {
+    padding: 8px 12px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text-muted);
+    white-space: nowrap;
+    user-select: none;
+  }
+  th.sortable { cursor: pointer; }
+  th.sortable:hover { color: var(--text); }
+  th.num, td.num { text-align: right; font-variant-numeric: tabular-nums; }
+  tbody tr.sample-row {
+    border-bottom: 1px solid var(--border-soft);
+    cursor: pointer;
+    transition: background 0.1s ease;
+  }
+  tbody tr.sample-row:hover { background: var(--surface-subtle); }
+  tbody tr.sample-row.is-expanded { background: var(--surface-low); }
+  tbody tr.is-hidden { display: none; }
+  td {
+    padding: 8px 12px;
+    vertical-align: middle;
+    font-size: 12px;
+  }
+  .sample-cell {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-family: var(--font-mono);
+    font-weight: 600;
+    color: var(--text);
+    white-space: nowrap;
+  }
+  .chevron {
+    display: inline-block;
+    width: 14px;
+    text-align: center;
+    color: var(--text-muted);
+    font-size: 11px;
+    transition: transform 0.12s ease;
+  }
+  tr.is-expanded .chevron { transform: rotate(90deg); }
+  .attempt-tag {
+    font-size: 10px;
+    font-weight: 600;
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: var(--surface-hover);
+    color: var(--text-muted);
+  }
+  .outcome-pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 600;
+    text-transform: capitalize;
+  }
+  .status-pass { background: var(--pass-bg); color: var(--pass-fg); }
+  .status-fail, .status-error { background: var(--fail-bg); color: var(--fail-fg); }
+  .status-partial, .status-timeout { background: var(--partial-bg); color: var(--partial-fg); }
+  .status-cancelled, .status-abstain, .status-unavailable { background: var(--muted-bg); color: var(--muted-fg); }
+  .score-fail { color: var(--fail-fg); font-weight: 600; }
+  .score-pass { color: var(--pass-fg); font-weight: 600; }
+  .preview-cell {
+    font-family: var(--font-mono);
+    color: var(--text-muted);
+    max-width: 440px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .drawer-row td {
+    padding: 0;
+    border-bottom: 1px solid var(--border);
+    background: var(--bg);
+  }
+  .drawer-shell {
+    border-left: 3px solid var(--primary-container);
+    background: var(--bg);
+  }
+  .drawer-header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 0 16px;
+    border-bottom: 1px solid var(--border-soft);
+    background: var(--surface-subtle);
+  }
+  .drawer-tabs {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 18px;
+  }
+  .drawer-tab {
+    background: none;
+    border: none;
+    border-bottom: 2px solid transparent;
+    padding: 10px 0;
+    font-family: var(--font-sans);
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--text-muted);
+    cursor: pointer;
+  }
+  .drawer-tab:hover { color: var(--text); }
+  .drawer-tab[aria-selected="true"] {
+    color: var(--primary);
+    font-weight: 600;
+    border-bottom-color: var(--primary);
+  }
+  .drawer-meta-id {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    color: var(--text-muted);
+  }
+  .drawer-panel { padding: 16px; }
+  .drawer-panel.is-hidden { display: none; }
+  .two-col {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 16px;
+  }
+  @media (max-width: 960px) {
+    .two-col { grid-template-columns: 1fr; }
+    .search-input { width: 220px; }
+  }
+  .pane-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    min-width: 0;
+  }
+  .block-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 6px;
+  }
+  .block-title {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text-muted);
+  }
+  .block-title-error { color: var(--fail-fg); }
+  .block-badge {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--text-muted);
+  }
+  pre.code-box {
+    margin: 0;
+    padding: 10px 12px;
+    background: var(--surface-low);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    line-height: 1.5;
+    color: var(--text);
+    white-space: pre-wrap;
+    word-break: break-word;
+    max-height: 360px;
+    overflow: auto;
+  }
+  pre.code-box.is-error {
+    background: #fff0ee;
+    border-color: var(--fail-border);
+    color: var(--fail-fg);
+  }
+  .telemetry-strip {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 14px;
+    padding: 8px 12px;
+    background: var(--surface-low);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    color: var(--text-muted);
+    font-variant-numeric: tabular-nums;
+  }
+  .telemetry-strip strong { color: var(--text); font-weight: 600; }
+  .kv-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+    gap: 10px;
+  }
+  .kv-card {
+    padding: 10px 12px;
+    background: var(--surface-subtle);
+    border: 1px solid var(--border-soft);
+    border-radius: 6px;
+  }
+  .kv-card-label {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--text-muted);
+    margin-bottom: 2px;
+  }
+  .kv-card-value {
+    font-family: var(--font-mono);
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text);
+    word-break: break-word;
+  }
+  .tool-call-card {
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    overflow: hidden;
+    margin-bottom: 10px;
+  }
+  .tool-call-head {
+    padding: 6px 12px;
+    background: var(--surface-low);
+    border-bottom: 1px solid var(--border-soft);
+    font-family: var(--font-mono);
+    font-size: 12px;
+    font-weight: 600;
+  }
+  .empty-state {
+    padding: 16px;
+    text-align: center;
+    color: var(--text-muted);
+    font-size: 13px;
+    background: var(--surface-subtle);
+    border: 1px dashed var(--border);
+    border-radius: 6px;
+  }
   #embedded-run-data { display: none; }
 </style>
 </head>
 <body>
-<h1>Evaluation Run {{ run.run_id }}</h1>
+<main>
+  <section class="header-section">
+    <div class="header-top">
+      <div class="title-group">
+        <h1>Evaluation Run <span class="run-id">{{ run.run_id }}</span></h1>
+        <span class="offline-badge"><span class="dot dot-pass"></span>Offline Report</span>
+      </div>
+      <div class="mono" style="color: var(--text-muted);">{{ run.manifest.run_name }}</div>
+    </div>
 
-<noscript>
-  <p>
-    JavaScript is disabled: showing the full, unfiltered sample table below.
-    Summary — total {{ run.summary.total }}, passed {{ run.summary.passed }},
-    failed {{ run.summary.failed }}, partial {{ run.summary.partial }},
-    errors {{ run.summary.errors }}, timeouts {{ run.summary.timeouts }},
-    cancelled {{ run.summary.cancelled }}, abstained {{ run.summary.abstained }},
-    unavailable {{ run.summary.unavailable }}.
-  </p>
-</noscript>
+    <noscript>
+      <p class="noscript-banner">
+        JavaScript is disabled: showing the full, unfiltered sample table below.
+        Summary &mdash; total {{ run.summary.total }}, passed {{ run.summary.passed }},
+        failed {{ run.summary.failed }}, partial {{ run.summary.partial }},
+        errors {{ run.summary.errors }}, timeouts {{ run.summary.timeouts }},
+        cancelled {{ run.summary.cancelled }}, abstained {{ run.summary.abstained }},
+        unavailable {{ run.summary.unavailable }}.
+      </p>
+    </noscript>
 
-<dl class="meta-grid">
-  <dt>Run name</dt><dd>{{ run.manifest.run_name }}</dd>
-  <dt>Generated at</dt><dd>{{ generated_at }}</dd>
-  <dt>Started at</dt><dd>{{ run.started_at }}</dd>
-  <dt>Finished at</dt><dd>{{ run.finished_at or "unfinished" }}</dd>
-  <dt>Dataset</dt><dd>{{ run.resolved_dataset.dataset_id }} @ {{ run.resolved_dataset.revision }}</dd>
-  <dt>Config / split</dt><dd>{{ run.resolved_dataset.config }} / {{ run.resolved_dataset.split }}</dd>
-  <dt>Adapter</dt><dd>{{ run.manifest.adapter }}</dd>
-  <dt>Grader</dt><dd>{{ run.manifest.grader }}</dd>
-  <dt>Target</dt><dd>{{ run.manifest.target_name }}</dd>
-  <dt>Environment fingerprint</dt><dd>{{ run.manifest.environment_fingerprint }}</dd>
-  <dt>Code fingerprint</dt><dd>{{ run.manifest.code_fingerprint }}</dd>
-</dl>
+    <div class="meta-strip">
+      <span class="meta-item"><span class="meta-label">Dataset:</span> <span class="meta-value">{{ run.resolved_dataset.dataset_id }} @ {{ run.resolved_dataset.revision }}</span></span>
+      <span class="meta-sep">|</span>
+      <span class="meta-item"><span class="meta-label">Split:</span> <span class="meta-value">{{ run.resolved_dataset.config }} / {{ run.resolved_dataset.split }}</span></span>
+      <span class="meta-sep">|</span>
+      <span class="meta-item"><span class="meta-label">Adapter:</span> <span class="meta-value">{{ run.manifest.adapter }}</span></span>
+      <span class="meta-sep">|</span>
+      <span class="meta-item"><span class="meta-label">Grader:</span> <span class="meta-value">{{ run.manifest.grader }}</span></span>
+      <span class="meta-sep">|</span>
+      <span class="meta-item"><span class="meta-label">Target:</span> <span class="meta-value">{{ run.manifest.target_name }}</span></span>
+    </div>
 
-<h2>Outcome counts</h2>
-{% if run.halt_reason %}
-<p>
-  <strong>Stopped early.</strong> The {{ run.halt_reason.limit_kind }} limit of
-  {{ run.halt_reason.threshold }} was reached at {{ run.halt_reason.observed }}, and
-  {{ run.halt_reason.skipped_attempts }} attempts did not run. The counts below cover
-  only the attempts that did.
-</p>
-{% endif %}
-<div class="counts">
-  <span class="count-chip">Passed: {{ run.summary.passed }}/{{ run.summary.total }}</span>
-  <span class="count-chip">Failed: {{ run.summary.failed }}/{{ run.summary.total }}</span>
-  <span class="count-chip">Partial: {{ run.summary.partial }}/{{ run.summary.total }}</span>
-  <span class="count-chip">Errors: {{ run.summary.errors }}/{{ run.summary.total }}</span>
-  <span class="count-chip">Timeouts: {{ run.summary.timeouts }}/{{ run.summary.total }}</span>
-  <span class="count-chip">Cancelled: {{ run.summary.cancelled }}/{{ run.summary.total }}</span>
-  <span class="count-chip">Abstained: {{ run.summary.abstained }}/{{ run.summary.total }}</span>
-  <span class="count-chip">Unavailable: {{ run.summary.unavailable }}/{{ run.summary.total }}</span>
-</div>
+    <details class="meta-extra">
+      <summary>Run provenance &amp; timestamps</summary>
+      <dl class="meta-extra-grid">
+        <dt>Run name</dt><dd>{{ run.manifest.run_name }}</dd>
+        <dt>Generated at</dt><dd>{{ generated_at }}</dd>
+        <dt>Started at</dt><dd>{{ run.started_at }}</dd>
+        <dt>Finished at</dt><dd>{{ run.finished_at or "unfinished" }}</dd>
+        <dt>Environment fingerprint</dt><dd>{{ run.manifest.environment_fingerprint }}</dd>
+        <dt>Code fingerprint</dt><dd>{{ run.manifest.code_fingerprint }}</dd>
+      </dl>
+    </details>
 
-{% if aggregates %}
-<h2>Uncertainty</h2>
-<div class="counts">
-  {% set pass_rate = aggregates.pass_rate %}
-  <span class="count-chip">
-    Pass rate: {{ pass_rate.numerator }}/{{ pass_rate.denominator }}{% if pass_rate.value is not none %} = {{ "%.4f"|format(pass_rate.value) }}{% endif %}{% if pass_rate.lower_bound is not none and pass_rate.upper_bound is not none %} (95% CI [{{ "%.4f"|format(pass_rate.lower_bound) }}, {{ "%.4f"|format(pass_rate.upper_bound) }}]{% if pass_rate.interval_method %}, {{ pass_rate.interval_method }}{% endif %}){% endif %}
-  </span>
-  {% if aggregates.score_estimate %}
-  {% set score = aggregates.score_estimate %}
-  <span class="count-chip">
-    Score mean: {{ "%.4f"|format(score.mean) }}{% if score.lower_bound is not none and score.upper_bound is not none %} (95% CI [{{ "%.4f"|format(score.lower_bound) }}, {{ "%.4f"|format(score.upper_bound) }}]{% if score.interval_method %}, {{ score.interval_method }}{% endif %}){% endif %}
-  </span>
-  {% endif %}
-  {% if aggregates.pass_at_k %}
-  <span class="count-chip">pass@{{ aggregates.pass_at_k.k }}: {{ "%.4f"|format(aggregates.pass_at_k.mean) }}</span>
-  {% endif %}
-</div>
-{% endif %}
+    {% if run.halt_reason %}
+    <p class="halt-banner">
+      <strong>Stopped early.</strong> The {{ run.halt_reason.limit_kind }} limit of
+      {{ run.halt_reason.threshold }} was reached at {{ run.halt_reason.observed }}, and
+      {{ run.halt_reason.skipped_attempts }} attempts did not run. The counts below cover
+      only the attempts that did.
+    </p>
+    {% endif %}
 
-<h2>Samples</h2>
-<div class="filter-bar" id="filter-bar">
-  <button type="button" class="filter-button" data-filter="all" aria-pressed="true">All</button>
-  <button type="button" class="filter-button" data-filter="pass" aria-pressed="false">Pass</button>
-  <button type="button" class="filter-button" data-filter="fail" aria-pressed="false">Fail</button>
-  <button type="button" class="filter-button" data-filter="partial" aria-pressed="false">Partial</button>
-  <button type="button" class="filter-button" data-filter="error" aria-pressed="false">Error</button>
-  <button type="button" class="filter-button" data-filter="timeout" aria-pressed="false">Timeout</button>
-  <button type="button" class="filter-button" data-filter="cancelled" aria-pressed="false">Cancelled</button>
-  <button type="button" class="filter-button" data-filter="abstain" aria-pressed="false">Abstain</button>
-  <button type="button" class="filter-button" data-filter="unavailable" aria-pressed="false">Unavailable</button>
-</div>
+    <div class="chips-row">
+      <span class="count-chip chip-pass"><span class="dot dot-pass"></span>Passed {{ run.summary.passed }}/{{ run.summary.total }}</span>
+      <span class="count-chip chip-fail"><span class="dot dot-fail"></span>Failed {{ run.summary.failed }}/{{ run.summary.total }}</span>
+      <span class="count-chip chip-partial"><span class="dot dot-partial"></span>Partial {{ run.summary.partial }}/{{ run.summary.total }}</span>
+      <span class="count-chip chip-fail"><span class="dot dot-fail"></span>Errors {{ run.summary.errors }}/{{ run.summary.total }}</span>
+      {% if run.summary.timeouts %}
+      <span class="count-chip chip-partial"><span class="dot dot-partial"></span>Timeouts {{ run.summary.timeouts }}/{{ run.summary.total }}</span>
+      {% endif %}
+      {% if run.summary.cancelled %}
+      <span class="count-chip"><span class="dot dot-muted"></span>Cancelled {{ run.summary.cancelled }}/{{ run.summary.total }}</span>
+      {% endif %}
+      {% if run.summary.abstained %}
+      <span class="count-chip"><span class="dot dot-muted"></span>Abstained {{ run.summary.abstained }}/{{ run.summary.total }}</span>
+      {% endif %}
+      {% if run.summary.unavailable %}
+      <span class="count-chip"><span class="dot dot-muted"></span>Unavailable {{ run.summary.unavailable }}/{{ run.summary.total }}</span>
+      {% endif %}
+    </div>
 
-<table id="sample-table">
-  <thead>
-    <tr>
-      <th>Sample</th>
-      <th>Execution</th>
-      <th>Outcome</th>
-      <th>Score</th>
-      <th>Output</th>
-      <th>Evidence</th>
-    </tr>
-  </thead>
-  <tbody>
-    {% for row in sample_rows %}
-    <tr data-outcome="{{ row.outcome }}">
-      <td><code>{{ row.sample_id }}</code></td>
-      <td>{{ row.execution_status }}</td>
-      <td class="status-{{ row.outcome }}">{{ row.outcome }}</td>
-      <td>{{ row.score if row.score is not none else "-" }}</td>
-      <td><pre class="evidence">{{ row.output_text }}</pre></td>
-      <td><pre class="evidence">{{ row.evidence_json }}</pre></td>
-    </tr>
-    {% endfor %}
-  </tbody>
-</table>
+    {% if aggregates %}
+    <div class="uncertainty-section">
+      <p class="section-label">Uncertainty</p>
+      <div class="chips-row">
+        {% set pass_rate = aggregates.pass_rate %}
+        <span class="count-chip">
+          Pass rate: {{ pass_rate.numerator }}/{{ pass_rate.denominator }}{% if pass_rate.value is not none %} = {{ "%.4f"|format(pass_rate.value) }}{% endif %}{% if pass_rate.lower_bound is not none and pass_rate.upper_bound is not none %} (95% CI [{{ "%.4f"|format(pass_rate.lower_bound) }}, {{ "%.4f"|format(pass_rate.upper_bound) }}]{% if pass_rate.interval_method %}, {{ pass_rate.interval_method }}{% endif %}){% endif %}
+        </span>
+        {% if aggregates.score_estimate %}
+        {% set score = aggregates.score_estimate %}
+        <span class="count-chip">
+          Score mean: {{ "%.4f"|format(score.mean) }}{% if score.lower_bound is not none and score.upper_bound is not none %} (95% CI [{{ "%.4f"|format(score.lower_bound) }}, {{ "%.4f"|format(score.upper_bound) }}]{% if score.interval_method %}, {{ score.interval_method }}{% endif %}){% endif %}
+        </span>
+        {% endif %}
+        {% if aggregates.pass_at_k %}
+        <span class="count-chip">pass@{{ aggregates.pass_at_k.k }}: {{ "%.4f"|format(aggregates.pass_at_k.mean) }}</span>
+        {% endif %}
+      </div>
+    </div>
+    {% endif %}
+  </section>
+
+  <section class="toolbar">
+    <div class="filter-group" id="filter-bar" role="group" aria-label="Filter samples by outcome">
+      <button type="button" class="filter-button" data-filter="all" aria-pressed="true">All</button>
+      <button type="button" class="filter-button" data-filter="pass" aria-pressed="false">Pass</button>
+      <button type="button" class="filter-button" data-filter="fail" aria-pressed="false">Fail</button>
+      <button type="button" class="filter-button" data-filter="partial" aria-pressed="false">Partial</button>
+      <button type="button" class="filter-button" data-filter="error" aria-pressed="false">Error</button>
+      <button type="button" class="filter-button" data-filter="timeout" aria-pressed="false">Timeout</button>
+      <button type="button" class="filter-button" data-filter="cancelled" aria-pressed="false">Cancelled</button>
+      <button type="button" class="filter-button" data-filter="abstain" aria-pressed="false">Abstain</button>
+      <button type="button" class="filter-button" data-filter="unavailable" aria-pressed="false">Unavailable</button>
+    </div>
+
+    <div class="controls-right">
+      <div class="search-wrap">
+        <svg class="search-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+          <circle cx="7" cy="7" r="4.8"></circle>
+          <line x1="10.6" y1="10.6" x2="14" y2="14"></line>
+        </svg>
+        <input id="sample-search" class="search-input" type="search" placeholder="Search sample ID, prompt, output, or error..." aria-label="Search samples">
+      </div>
+      <select id="sample-sort" class="sort-select" aria-label="Sort samples">
+        <option value="default">Sort: Original order</option>
+        <option value="sample_id:asc">Sort: Sample ID asc</option>
+        <option value="sample_id:desc">Sort: Sample ID desc</option>
+        <option value="outcome:asc">Sort: Outcome asc</option>
+        <option value="outcome:desc">Sort: Outcome desc</option>
+        <option value="score:asc">Sort: Score asc</option>
+        <option value="score:desc">Sort: Score desc</option>
+        <option value="latency:desc">Sort: Latency desc</option>
+        <option value="latency:asc">Sort: Latency asc</option>
+        <option value="tokens:desc">Sort: Tokens desc</option>
+        <option value="tokens:asc">Sort: Tokens asc</option>
+        <option value="cost:desc">Sort: Cost desc</option>
+        <option value="cost:asc">Sort: Cost asc</option>
+      </select>
+      <span id="visible-count" class="visible-count">Showing {{ sample_rows|length }} of {{ sample_rows|length }} samples</span>
+    </div>
+  </section>
+
+  <section class="table-card">
+    <div class="table-scroll">
+      <table id="sample-table">
+        <thead>
+          <tr>
+            <th class="sortable" data-sort-col="sample_id">Sample</th>
+            <th class="sortable" data-sort-col="outcome">Outcome</th>
+            <th class="sortable num" data-sort-col="score">Score</th>
+            <th class="sortable num" data-sort-col="latency">Latency</th>
+            <th class="sortable num" data-sort-col="tokens">Tokens</th>
+            <th class="sortable num" data-sort-col="cost">Cost</th>
+            <th>Output Preview</th>
+          </tr>
+        </thead>
+        <tbody id="sample-tbody">
+          {% for row in sample_rows %}
+          <tr class="sample-row"
+              tabindex="0"
+              role="button"
+              aria-expanded="false"
+              data-index="{{ loop.index0 }}"
+              data-sample-id="{{ row.sample_id }}"
+              data-outcome="{{ row.outcome }}"
+              data-score="{{ row.score if row.score is not none else '' }}"
+              data-latency="{{ row.latency_ms if row.latency_ms is not none else '' }}"
+              data-tokens="{{ row.total_tokens if row.total_tokens is not none else '' }}"
+              data-cost="{{ row.cost_usd if row.cost_usd is not none else '' }}">
+            <td>
+              <span class="sample-cell">
+                <span class="chevron" aria-hidden="true">&#9656;</span>
+                <span>{{ row.sample_id }}</span>
+                {% if run.manifest.attempts > 1 or row.attempt > 1 %}
+                <span class="attempt-tag">#{{ row.attempt }}</span>
+                {% endif %}
+              </span>
+            </td>
+            <td><span class="outcome-pill status-{{ row.outcome }}">{{ row.outcome }}</span></td>
+            <td class="num mono {% if row.outcome == 'fail' or row.outcome == 'error' %}score-fail{% elif row.outcome == 'pass' %}score-pass{% endif %}">{{ "%.2f"|format(row.score) if row.score is not none else "-" }}</td>
+            <td class="num mono">{{ "{:,.0f} ms".format(row.latency_ms) if row.latency_ms is not none else "-" }}</td>
+            <td class="num mono">{{ "{:,}".format(row.total_tokens) if row.total_tokens is not none else "-" }}</td>
+            <td class="num mono">{{ "${:.4f}".format(row.cost_usd) if row.cost_usd is not none else "-" }}</td>
+            <td class="preview-cell">{{ row.output_preview }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+</main>
 
 <script id="embedded-run-data" type="application/json">{{ run_json | safe }}</script>
 <script>
 (function () {
   "use strict";
-  var buttons = document.querySelectorAll(".filter-button");
-  var rows = document.querySelectorAll("#sample-table tbody tr");
-  function applyFilter(outcome) {
-    rows.forEach(function (row) {
-      var matches = outcome === "all" || row.getAttribute("data-outcome") === outcome;
-      row.classList.toggle("is-hidden", !matches);
+
+  var dataEl = document.getElementById("embedded-run-data");
+  var runData = dataEl ? JSON.parse(dataEl.textContent || "{}") : {};
+  var samples = Array.isArray(runData.samples) ? runData.samples : [];
+  var tbody = document.getElementById("sample-tbody");
+  var filterButtons = Array.prototype.slice.call(document.querySelectorAll(".filter-button"));
+  var searchInput = document.getElementById("sample-search");
+  var sortSelect = document.getElementById("sample-sort");
+  var visibleCountEl = document.getElementById("visible-count");
+  var sortableHeaders = Array.prototype.slice.call(document.querySelectorAll("th.sortable"));
+
+  var rows = Array.prototype.slice.call(tbody.querySelectorAll("tr.sample-row"));
+  var activeOutcome = "all";
+  var searchQuery = "";
+  var sortSpec = "default";
+  var expandedDrawers = {};
+
+  function safeStringify(val) {
+    if (val === null || val === undefined) {
+      return "";
+    }
+    if (typeof val === "string") {
+      return val;
+    }
+    try {
+      return JSON.stringify(val, null, 2);
+    } catch (_err) {
+      return String(val);
+    }
+  }
+
+  function formatPromptText(inputObj) {
+    if (inputObj === null || inputObj === undefined) {
+      return "-";
+    }
+    if (typeof inputObj === "string") {
+      return inputObj;
+    }
+    if (typeof inputObj === "object" && !Array.isArray(inputObj)) {
+      var keys = Object.keys(inputObj);
+      if (keys.length === 1 && typeof inputObj[keys[0]] === "string") {
+        return inputObj[keys[0]];
+      }
+      if (typeof inputObj.prompt === "string") {
+        return inputObj.prompt;
+      }
+      if (typeof inputObj.question === "string") {
+        return inputObj.question;
+      }
+    }
+    return safeStringify(inputObj);
+  }
+
+  function formatOutputText(outputObj) {
+    if (outputObj === null || outputObj === undefined) {
+      return "-";
+    }
+    if (typeof outputObj === "string") {
+      return outputObj;
+    }
+    if (typeof outputObj === "object" && !Array.isArray(outputObj)) {
+      var keys = Object.keys(outputObj);
+      if (keys.length === 1 && typeof outputObj[keys[0]] === "string") {
+        return outputObj[keys[0]];
+      }
+      if (typeof outputObj.text === "string") {
+        return outputObj.text;
+      }
+      if (typeof outputObj.answer === "string") {
+        return outputObj.answer;
+      }
+    }
+    return safeStringify(outputObj);
+  }
+
+  function buildSearchHaystack(entry) {
+    if (!entry) {
+      return "";
+    }
+    var parts = [
+      entry.sample ? entry.sample.sample_id : "",
+      entry.sample ? safeStringify(entry.sample.input) : "",
+      entry.sample && entry.sample.reference ? entry.sample.reference : "",
+      entry.execution ? safeStringify(entry.execution.output) : "",
+      entry.execution && entry.execution.error ? safeStringify(entry.execution.error) : "",
+      entry.grade && entry.grade.evidence ? safeStringify(entry.grade.evidence) : ""
+    ];
+    return parts.join("\n").toLowerCase();
+  }
+
+  var searchCache = samples.map(buildSearchHaystack);
+
+  function el(tag, className, text) {
+    var node = document.createElement(tag);
+    if (className) {
+      node.className = className;
+    }
+    if (text !== undefined && text !== null) {
+      node.textContent = String(text);
+    }
+    return node;
+  }
+
+  function codeBlock(title, badgeText, content, isError) {
+    var wrap = el("div");
+    var header = el("div", "block-header");
+    header.appendChild(el("span", isError ? "block-title block-title-error" : "block-title", title));
+    if (badgeText) {
+      header.appendChild(el("span", "block-badge", badgeText));
+    }
+    wrap.appendChild(header);
+    wrap.appendChild(el("pre", isError ? "code-box is-error" : "code-box", content));
+    return wrap;
+  }
+
+  function kvCard(label, value) {
+    var card = el("div", "kv-card");
+    card.appendChild(el("div", "kv-card-label", label));
+    card.appendChild(el("div", "kv-card-value", value));
+    return card;
+  }
+
+  function fmtNum(val, suffix, digits) {
+    if (val === null || val === undefined) {
+      return "-";
+    }
+    var num = Number(val);
+    if (isNaN(num)) {
+      return "-";
+    }
+    var formatted = digits !== undefined ? num.toFixed(digits) : num.toLocaleString();
+    return suffix ? formatted + suffix : formatted;
+  }
+
+  function buildDrawerRow(index) {
+    var entry = samples[index];
+    var tr = el("tr", "drawer-row");
+    tr.setAttribute("data-drawer-for", String(index));
+    var td = el("td");
+    td.colSpan = 7;
+    var shell = el("div", "drawer-shell");
+
+    if (!entry) {
+      shell.appendChild(el("div", "empty-state", "Sample details unavailable."));
+      td.appendChild(shell);
+      tr.appendChild(td);
+      return tr;
+    }
+
+    var sample = entry.sample || {};
+    var exec = entry.execution || {};
+    var grade = entry.grade || null;
+    var toolCalls = Array.isArray(exec.tool_calls) ? exec.tool_calls : [];
+    var hasError = exec.error !== null && exec.error !== undefined;
+    var totalTokens = (exec.input_tokens !== null && exec.input_tokens !== undefined) ||
+      (exec.output_tokens !== null && exec.output_tokens !== undefined)
+      ? (exec.input_tokens || 0) + (exec.output_tokens || 0)
+      : null;
+
+    var header = el("div", "drawer-header");
+    var tabList = el("div", "drawer-tabs");
+    tabList.setAttribute("role", "tablist");
+
+    var tabs = [
+      { id: "output", label: "Output & Evidence" },
+      { id: "prompt", label: "Prompt & Reference" },
+      { id: "tools", label: "Tool Calls (" + toolCalls.length + ")" },
+      { id: "telemetry", label: "Telemetry" },
+      { id: "error", label: hasError ? "Error Details (!)" : "Error Details" }
+    ];
+
+    var panels = {};
+    var tabButtons = [];
+
+    function selectTab(tabId) {
+      tabButtons.forEach(function (btn) {
+        btn.setAttribute("aria-selected", String(btn.getAttribute("data-tab") === tabId));
+      });
+      Object.keys(panels).forEach(function (k) {
+        panels[k].classList.toggle("is-hidden", k !== tabId);
+      });
+    }
+
+    tabs.forEach(function (t, i) {
+      var btn = el("button", "drawer-tab", t.label);
+      btn.type = "button";
+      btn.setAttribute("role", "tab");
+      btn.setAttribute("data-tab", t.id);
+      btn.setAttribute("aria-selected", String(i === 0));
+      btn.addEventListener("click", function (ev) {
+        ev.stopPropagation();
+        selectTab(t.id);
+      });
+      tabButtons.push(btn);
+      tabList.appendChild(btn);
     });
-    buttons.forEach(function (button) {
-      button.setAttribute("aria-pressed", String(button.getAttribute("data-filter") === outcome));
+
+    header.appendChild(tabList);
+    header.appendChild(
+      el("span", "drawer-meta-id", "Sample ID: " + (sample.sample_id || "") + " (attempt " + (exec.attempt || 1) + ")")
+    );
+    shell.appendChild(header);
+
+    // Tab 1: Output & Evidence (two-column overview matching Stitch design)
+    var outputPanel = el("div", "drawer-panel");
+    var grid = el("div", "two-col");
+    var leftPane = el("div", "pane-stack");
+    leftPane.appendChild(
+      codeBlock(
+        "Prompt",
+        exec.input_tokens !== null && exec.input_tokens !== undefined ? exec.input_tokens + " tokens" : "",
+        formatPromptText(sample.input),
+        false
+      )
+    );
+    leftPane.appendChild(
+      codeBlock(
+        "Reference Answer",
+        sample.reference !== null && sample.reference !== undefined ? "Provided" : "None",
+        sample.reference !== null && sample.reference !== undefined ? sample.reference : "(no reference answer)",
+        false
+      )
+    );
+    grid.appendChild(leftPane);
+
+    var rightPane = el("div", "pane-stack");
+    rightPane.appendChild(
+      codeBlock(
+        "Candidate Output",
+        exec.status ? "Status: " + exec.status : "",
+        formatOutputText(exec.output),
+        false
+      )
+    );
+    var evidenceTitle = grade && grade.grader
+      ? "Grader Evidence (" + grade.grader + ")"
+      : "Grader Evidence";
+    var evidenceBadge = grade ? grade.status + (grade.score !== null && grade.score !== undefined ? " (" + Number(grade.score).toFixed(2) + ")" : "") : "Not graded";
+    var isFailEvidence = grade && (grade.status === "fail" || grade.status === "error");
+    rightPane.appendChild(
+      codeBlock(
+        evidenceTitle,
+        evidenceBadge,
+        grade && grade.evidence ? safeStringify(grade.evidence) : "{}",
+        Boolean(isFailEvidence)
+      )
+    );
+
+    var strip = el("div", "telemetry-strip");
+    function addMetric(label, val) {
+      var span = el("span");
+      span.appendChild(document.createTextNode(label + " "));
+      span.appendChild(el("strong", "", val));
+      strip.appendChild(span);
+    }
+    addMetric("Latency", exec.latency_ms !== null && exec.latency_ms !== undefined ? Math.round(exec.latency_ms).toLocaleString() + " ms" : "-");
+    addMetric("Input", exec.input_tokens !== null && exec.input_tokens !== undefined ? exec.input_tokens.toLocaleString() + " tok" : "-");
+    addMetric("Output", exec.output_tokens !== null && exec.output_tokens !== undefined ? exec.output_tokens.toLocaleString() + " tok" : "-");
+    addMetric("Cost", exec.cost_usd !== null && exec.cost_usd !== undefined ? "$" + Number(exec.cost_usd).toFixed(4) : "-");
+    addMetric("Tool calls", String(toolCalls.length));
+    rightPane.appendChild(strip);
+
+    grid.appendChild(rightPane);
+    outputPanel.appendChild(grid);
+    panels.output = outputPanel;
+    shell.appendChild(outputPanel);
+
+    // Tab 2: Prompt & Reference (full structured input & metadata)
+    var promptPanel = el("div", "drawer-panel is-hidden");
+    var promptStack = el("div", "pane-stack");
+    promptStack.appendChild(codeBlock("Structured Input (EvalSample.input)", "", safeStringify(sample.input), false));
+    promptStack.appendChild(
+      codeBlock(
+        "Reference Answer (EvalSample.reference)",
+        "",
+        sample.reference !== null && sample.reference !== undefined ? sample.reference : "(none)",
+        false
+      )
+    );
+    if (sample.tags && sample.tags.length > 0) {
+      promptStack.appendChild(codeBlock("Tags", "", sample.tags.join(", "), false));
+    }
+    if (sample.metadata && Object.keys(sample.metadata).length > 0) {
+      promptStack.appendChild(codeBlock("Sample Metadata", "", safeStringify(sample.metadata), false));
+    }
+    if (sample.expected_artifacts && Object.keys(sample.expected_artifacts).length > 0) {
+      promptStack.appendChild(codeBlock("Expected Artifacts", "", safeStringify(sample.expected_artifacts), false));
+    }
+    promptPanel.appendChild(promptStack);
+    panels.prompt = promptPanel;
+    shell.appendChild(promptPanel);
+
+    // Tab 3: Tool Calls
+    var toolsPanel = el("div", "drawer-panel is-hidden");
+    if (toolCalls.length === 0) {
+      toolsPanel.appendChild(el("div", "empty-state", "No tool calls recorded for this sample."));
+    } else {
+      toolCalls.forEach(function (call, idx) {
+        var card = el("div", "tool-call-card");
+        var callName = (call && (call.name || call.tool || call.function)) ? String(call.name || call.tool || call.function) : "tool_call";
+        card.appendChild(el("div", "tool-call-head", "#" + (idx + 1) + " " + callName));
+        var body = el("pre", "code-box", safeStringify(call));
+        body.style.border = "none";
+        body.style.borderRadius = "0";
+        card.appendChild(body);
+        toolsPanel.appendChild(card);
+      });
+    }
+    panels.tools = toolsPanel;
+    shell.appendChild(toolsPanel);
+
+    // Tab 4: Telemetry
+    var telPanel = el("div", "drawer-panel is-hidden");
+    var telGrid = el("div", "kv-grid");
+    telGrid.appendChild(kvCard("Execution Status", exec.status || "-"));
+    telGrid.appendChild(kvCard("Attempt", String(exec.attempt || 1)));
+    telGrid.appendChild(kvCard("Latency (ms)", fmtNum(exec.latency_ms, " ms")));
+    telGrid.appendChild(kvCard("Input Tokens", fmtNum(exec.input_tokens)));
+    telGrid.appendChild(kvCard("Output Tokens", fmtNum(exec.output_tokens)));
+    telGrid.appendChild(kvCard("Total Tokens", fmtNum(totalTokens)));
+    telGrid.appendChild(kvCard("Cost (USD)", exec.cost_usd !== null && exec.cost_usd !== undefined ? "$" + Number(exec.cost_usd).toFixed(6) : "-"));
+    telGrid.appendChild(kvCard("Model Name", exec.model_name || "-"));
+    telGrid.appendChild(kvCard("Target Fingerprint", exec.target_fingerprint || "-"));
+    telGrid.appendChild(kvCard("Started At", exec.started_at || "-"));
+    telGrid.appendChild(kvCard("Finished At", exec.finished_at || "-"));
+    telPanel.appendChild(telGrid);
+    if (exec.trace_refs && exec.trace_refs.length > 0) {
+      var traceWrap = el("div");
+      traceWrap.style.marginTop = "12px";
+      traceWrap.appendChild(codeBlock("Trace References", "", exec.trace_refs.join("\n"), false));
+      telPanel.appendChild(traceWrap);
+    }
+    panels.telemetry = telPanel;
+    shell.appendChild(telPanel);
+
+    // Tab 5: Error Details
+    var errPanel = el("div", "drawer-panel is-hidden");
+    if (hasError) {
+      errPanel.appendChild(codeBlock("Execution Error Payload", exec.status || "error", safeStringify(exec.error), true));
+    } else {
+      errPanel.appendChild(el("div", "empty-state", "No execution error recorded for this sample."));
+    }
+    panels.error = errPanel;
+    shell.appendChild(errPanel);
+
+    td.appendChild(shell);
+    tr.appendChild(td);
+    return tr;
+  }
+
+  function toggleRow(row) {
+    var idx = Number(row.getAttribute("data-index"));
+    var existing = expandedDrawers[idx];
+    if (existing) {
+      existing.remove();
+      delete expandedDrawers[idx];
+      row.classList.remove("is-expanded");
+      row.setAttribute("aria-expanded", "false");
+      return;
+    }
+    var drawer = buildDrawerRow(idx);
+    expandedDrawers[idx] = drawer;
+    row.classList.add("is-expanded");
+    row.setAttribute("aria-expanded", "true");
+    row.insertAdjacentElement("afterend", drawer);
+  }
+
+  function parseNumeric(row, attr) {
+    var raw = row.getAttribute(attr);
+    if (raw === null || raw === "") {
+      return null;
+    }
+    var num = Number(raw);
+    return isNaN(num) ? null : num;
+  }
+
+  function compareRows(a, b, spec) {
+    if (spec === "default") {
+      return Number(a.getAttribute("data-index")) - Number(b.getAttribute("data-index"));
+    }
+    var parts = spec.split(":");
+    var col = parts[0];
+    var dir = parts[1] === "desc" ? -1 : 1;
+
+    if (col === "sample_id" || col === "outcome") {
+      var av = (a.getAttribute("data-" + (col === "sample_id" ? "sample-id" : "outcome")) || "").toLowerCase();
+      var bv = (b.getAttribute("data-" + (col === "sample_id" ? "sample-id" : "outcome")) || "").toLowerCase();
+      if (av < bv) { return -1 * dir; }
+      if (av > bv) { return 1 * dir; }
+      return Number(a.getAttribute("data-index")) - Number(b.getAttribute("data-index"));
+    }
+
+    var attr = "data-" + col;
+    var an = parseNumeric(a, attr);
+    var bn = parseNumeric(b, attr);
+    if (an === null && bn === null) {
+      return Number(a.getAttribute("data-index")) - Number(b.getAttribute("data-index"));
+    }
+    if (an === null) { return 1; }
+    if (bn === null) { return -1; }
+    if (an !== bn) { return (an - bn) * dir; }
+    return Number(a.getAttribute("data-index")) - Number(b.getAttribute("data-index"));
+  }
+
+  function renderTable() {
+    var ordered = rows.slice().sort(function (a, b) {
+      return compareRows(a, b, sortSpec);
+    });
+    var visible = 0;
+    var query = searchQuery.trim().toLowerCase();
+
+    ordered.forEach(function (row) {
+      var idx = Number(row.getAttribute("data-index"));
+      var outcomeMatch = activeOutcome === "all" || row.getAttribute("data-outcome") === activeOutcome;
+      var textMatch = !query || (searchCache[idx] && searchCache[idx].indexOf(query) !== -1);
+      var show = outcomeMatch && textMatch;
+      row.classList.toggle("is-hidden", !show);
+      tbody.appendChild(row);
+      if (expandedDrawers[idx]) {
+        expandedDrawers[idx].classList.toggle("is-hidden", !show);
+        tbody.appendChild(expandedDrawers[idx]);
+      }
+      if (show) {
+        visible += 1;
+      }
+    });
+
+    if (visibleCountEl) {
+      visibleCountEl.textContent = "Showing " + visible + " of " + rows.length + " samples";
+    }
+  }
+
+  rows.forEach(function (row) {
+    row.addEventListener("click", function () {
+      toggleRow(row);
+    });
+    row.addEventListener("keydown", function (ev) {
+      if (ev.key === "Enter" || ev.key === " ") {
+        ev.preventDefault();
+        toggleRow(row);
+      }
+    });
+  });
+
+  filterButtons.forEach(function (button) {
+    button.addEventListener("click", function () {
+      activeOutcome = button.getAttribute("data-filter") || "all";
+      filterButtons.forEach(function (b) {
+        b.setAttribute("aria-pressed", String(b === button));
+      });
+      renderTable();
+    });
+  });
+
+  if (searchInput) {
+    searchInput.addEventListener("input", function () {
+      searchQuery = searchInput.value || "";
+      renderTable();
     });
   }
-  buttons.forEach(function (button) {
-    button.addEventListener("click", function () {
-      applyFilter(button.getAttribute("data-filter"));
+
+  if (sortSelect) {
+    sortSelect.addEventListener("change", function () {
+      sortSpec = sortSelect.value || "default";
+      renderTable();
+    });
+  }
+
+  sortableHeaders.forEach(function (th) {
+    th.addEventListener("click", function () {
+      var col = th.getAttribute("data-sort-col");
+      if (!col) { return; }
+      var nextDir = sortSpec === col + ":asc" ? "desc" : "asc";
+      sortSpec = col + ":" + nextDir;
+      if (sortSelect) {
+        sortSelect.value = sortSpec;
+      }
+      renderTable();
     });
   });
 })();

@@ -1,20 +1,17 @@
-"""Self-contained HTML reporter (design doc section 11.3, plan Task 13).
+"""Self-contained HTML reporters for single runs and run-to-run diffs (design §11.3).
 
-Renders the entire report as a single HTML file with the CSS, the run data
-(as JSON), and the JavaScript that powers outcome filtering all embedded
-directly in the page. The file never reaches out to the internet for
-scripts, fonts, analytics, or stylesheets, so it works the same whether
-opened online or offline. If JavaScript is turned off in the browser, the
-page still shows a readable static summary via a ``<noscript>`` block (the
-standard HTML tag for "show this instead if JavaScript is disabled").
+Renders each report as a single HTML file with all CSS, JSON data, and
+JavaScript embedded directly in the page. Neither report ever makes an
+external network request for scripts, fonts, analytics, or stylesheets, so
+both work identically offline or online. When JavaScript is disabled, each
+page still renders a readable static summary and sample table via a
+``<noscript>`` notice and server-rendered markup.
 
-The HTML is built with the Jinja2 templating library, and its autoescaping
-feature is turned on for the packaged ``report.html.j2`` template. That
-means if a sample's output happens to contain text that looks like HTML
-(for example, a literal ``<script>`` tag), Jinja2 converts the special
-characters so the browser displays them as plain text instead of running
-them as code -- otherwise a tested system's output could accidentally (or
-deliberately) execute as a script when someone opens the report.
+Jinja2 autoescaping is enabled for all packaged templates, and the embedded
+JSON escapes ``</`` to ``<\\/`` so model- or target-controlled payloads such
+as ``</script>`` cannot break out of their ``<script type="application/json">``
+element. Client-side DOM updates insert untrusted strings exclusively via
+``textContent``.
 """
 
 from __future__ import annotations
@@ -29,6 +26,7 @@ from agentic_evalkit.reporters.json import (
     _default_generated_at,
     build_envelope,
 )
+from agentic_evalkit.stats.compare import build_sample_diffs
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -36,8 +34,11 @@ if TYPE_CHECKING:
     from pydantic import JsonValue
 
     from agentic_evalkit.models import EvalRunResult, SampleResult
+    from agentic_evalkit.stats.compare import ComparisonResult, RunDiffSummary
 
 _TEMPLATE_NAME = "report.html.j2"
+_COMPARE_TEMPLATE_NAME = "compare_report.html.j2"
+_PREVIEW_LIMIT = 400
 
 
 def _outcome(sample: SampleResult) -> str:
@@ -58,15 +59,60 @@ def _output_text(sample: SampleResult) -> str:
     return json.dumps(output, sort_keys=True, ensure_ascii=False)
 
 
+def _optional_json(value: object | None) -> str | None:
+    if value is None:
+        return None
+    return json.dumps(value, sort_keys=True, ensure_ascii=False)
+
+
+def _preview_text(text: str, *, limit: int = _PREVIEW_LIMIT) -> str:
+    if len(text) <= limit:
+        return text
+    return f"{text[:limit]}..."
+
+
+def _total_tokens(sample: SampleResult) -> int | None:
+    input_tokens = sample.execution.input_tokens
+    output_tokens = sample.execution.output_tokens
+    if input_tokens is None and output_tokens is None:
+        return None
+    return (input_tokens or 0) + (output_tokens or 0)
+
+
 def _sample_row(sample: SampleResult) -> dict[str, object]:
+    output_text = _output_text(sample)
+    prompt_text = json.dumps(sample.sample.input, sort_keys=True, ensure_ascii=False)
     return {
         "sample_id": sample.sample.sample_id,
+        "attempt": sample.execution.attempt,
         "execution_status": sample.execution.status.value,
         "outcome": _outcome(sample),
         "score": sample.grade.score if sample.grade is not None else None,
-        "output_text": _output_text(sample),
+        "latency_ms": sample.execution.latency_ms,
+        "input_tokens": sample.execution.input_tokens,
+        "output_tokens": sample.execution.output_tokens,
+        "total_tokens": _total_tokens(sample),
+        "cost_usd": sample.execution.cost_usd,
+        "tool_calls_count": len(sample.execution.tool_calls),
+        "has_error": sample.execution.error is not None,
+        "prompt_text": prompt_text,
+        "reference": sample.sample.reference,
+        "output_text": output_text,
+        "output_preview": _preview_text(output_text),
         "evidence_json": _evidence_json(sample),
+        "error_json": _optional_json(sample.execution.error),
     }
+
+
+def _safe_embedded_json(payload: object) -> str:
+    # If any string value in the JSON contains "</" (for example, part of a
+    # "</script>" tag that shows up inside a sample's output), a browser
+    # reading the raw HTML would see it as the end of this <script> block
+    # and cut the page off early. Escaping it to "<\/" prevents that, and is
+    # safe: once JavaScript parses this text, "\/" reads back as an ordinary
+    # "/", so the actual data is unchanged.
+    raw = json.dumps(payload, sort_keys=True, ensure_ascii=False)
+    return raw.replace("</", "<\\/")
 
 
 def _embedded_run_json(
@@ -76,14 +122,50 @@ def _embedded_run_json(
     generated_at: str,
 ) -> str:
     envelope = build_envelope(run, aggregates=aggregates, generated_at=generated_at)
-    # If any string value in the JSON contains "</" (for example, part of a
-    # "</script>" tag that shows up inside a sample's output), a browser
-    # reading the raw HTML would see it as the end of this <script> block
-    # and cut the page off early. Escaping it to "<\/" prevents that, and is
-    # safe: once JavaScript parses this text, "\/" reads back as an ordinary
-    # "/", so the actual data is unchanged.
-    raw = json.dumps(envelope, sort_keys=True, ensure_ascii=False)
-    return raw.replace("</", "<\\/")
+    return _safe_embedded_json(envelope)
+
+
+def _diff_rows(
+    left: EvalRunResult,
+    right: EvalRunResult,
+    diff_summary: RunDiffSummary,
+) -> list[dict[str, object]]:
+    left_index: dict[tuple[str, int], tuple[int, SampleResult]] = {
+        (item.sample.sample_id, item.execution.attempt): (idx, item)
+        for idx, item in enumerate(left.samples)
+    }
+    right_index: dict[tuple[str, int], tuple[int, SampleResult]] = {
+        (item.sample.sample_id, item.execution.attempt): (idx, item)
+        for idx, item in enumerate(right.samples)
+    }
+    rows: list[dict[str, object]] = []
+    for entry in diff_summary.entries:
+        key = (entry.sample_id, entry.attempt)
+        left_pair = left_index.get(key)
+        right_pair = right_index.get(key)
+        left_preview = _preview_text(_output_text(left_pair[1])) if left_pair is not None else "-"
+        right_preview = (
+            _preview_text(_output_text(right_pair[1])) if right_pair is not None else "-"
+        )
+        rows.append(
+            {
+                "sample_id": entry.sample_id,
+                "attempt": entry.attempt,
+                "transition": entry.transition.value,
+                "left_outcome": entry.left_outcome,
+                "right_outcome": entry.right_outcome,
+                "left_score": entry.left_score,
+                "right_score": entry.right_score,
+                "score_delta": entry.score_delta,
+                "latency_delta_ms": entry.latency_delta_ms,
+                "cost_delta_usd": entry.cost_delta_usd,
+                "left_output_preview": left_preview,
+                "right_output_preview": right_preview,
+                "left_index": left_pair[0] if left_pair is not None else -1,
+                "right_index": right_pair[0] if right_pair is not None else -1,
+            }
+        )
+    return rows
 
 
 def _build_environment() -> Environment:
@@ -124,4 +206,50 @@ class HtmlReporter:
         return destination
 
 
-__all__ = ["HtmlReporter"]
+class HtmlComparisonReporter:
+    """Renders a self-contained HTML diff report comparing baseline and candidate runs."""
+
+    def __init__(self) -> None:
+        self._environment = _build_environment()
+
+    def write(
+        self,
+        left: EvalRunResult,
+        right: EvalRunResult,
+        comparison: ComparisonResult,
+        destination: Path,
+        *,
+        diff_summary: RunDiffSummary | None = None,
+        gate: dict[str, JsonValue] | None = None,
+        generated_at: str | None = None,
+    ) -> Path:
+        resolved_generated_at = (
+            generated_at if generated_at is not None else _default_generated_at()
+        )
+        resolved_diff = (
+            diff_summary if diff_summary is not None else build_sample_diffs(left, right)
+        )
+        compare_payload: dict[str, object] = {
+            "generated_at": resolved_generated_at,
+            "left": build_envelope(left, aggregates=None, generated_at=resolved_generated_at),
+            "right": build_envelope(right, aggregates=None, generated_at=resolved_generated_at),
+            "comparison": comparison.model_dump(mode="json"),
+            "diff_summary": resolved_diff.model_dump(mode="json"),
+            "gate": gate,
+        }
+        template = self._environment.get_template(_COMPARE_TEMPLATE_NAME)
+        content = template.render(
+            left=left,
+            right=right,
+            comparison=comparison,
+            diff_summary=resolved_diff,
+            gate=gate,
+            generated_at=resolved_generated_at,
+            diff_rows=_diff_rows(left, right, resolved_diff),
+            compare_json=_safe_embedded_json(compare_payload),
+        )
+        _atomic_write_text(destination, content)
+        return destination
+
+
+__all__ = ["HtmlComparisonReporter", "HtmlReporter"]

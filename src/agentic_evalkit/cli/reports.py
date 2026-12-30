@@ -38,9 +38,12 @@ from __future__ import annotations
 import json
 import math
 from pathlib import Path
-from typing import Annotated
+from typing import TYPE_CHECKING, Annotated
 
 import typer
+
+if TYPE_CHECKING:
+    from pydantic import JsonValue
 
 from agentic_evalkit.cli.app import (
     ExitCode,
@@ -53,7 +56,7 @@ from agentic_evalkit.cli.app import (
 from agentic_evalkit.errors import ManifestValidationError
 from agentic_evalkit.models import EvalRunResult
 from agentic_evalkit.redaction import DEFAULT_REDACTION_POLICY, apply_redaction
-from agentic_evalkit.reporters import REPORTER_FORMATS, Reporter
+from agentic_evalkit.reporters import REPORTER_FORMATS, HtmlComparisonReporter, Reporter
 from agentic_evalkit.stats import ComparisonResult, build_report_aggregates, compare_runs
 
 __all__ = ["compare", "load_run_result", "report"]
@@ -165,6 +168,15 @@ def load_run_result(path: str | Path) -> EvalRunResult:
 
 
 _GATE_MODES = ("ci", "point")
+_COMPARE_FORMATS = ("table", "json", "html")
+
+
+def _validate_compare_format(format_: str) -> None:
+    if format_ not in _COMPARE_FORMATS:
+        raise ManifestValidationError(
+            message=f"--format must be one of {list(_COMPARE_FORMATS)}, got {format_!r}",
+            context={"errors": ({"path": "format", "message": f"invalid format {format_!r}"},)},
+        )
 
 
 def _validate_bootstrap_samples(value: int) -> None:
@@ -262,8 +274,15 @@ def compare(
         ),
     ] = "ci",
     format_: Annotated[
-        str, typer.Option("--format", help="Output format: table or json.")
+        str, typer.Option("--format", help="Output format: table, json, or html.")
     ] = "table",
+    output: Annotated[
+        Path | None,
+        typer.Option(
+            "--output",
+            help="Where to write the self-contained HTML diff report when --format html is used.",
+        ),
+    ] = None,
     debug: Annotated[bool, typer.Option("--debug", help="Show full tracebacks on error.")] = False,
 ) -> None:
     """Compare two runs' paired success rates, with a confidence interval from a seeded bootstrap.
@@ -281,37 +300,69 @@ def compare(
     to you, never silently dropped.
     """
 
-    def _action() -> ComparisonResult:
+    def _action() -> tuple[EvalRunResult, EvalRunResult, ComparisonResult]:
         _validate_bootstrap_samples(bootstrap_samples)
         _validate_regression_gate(max_regression=max_regression, gate_mode=gate_mode)
+        _validate_compare_format(format_)
         left_run = load_run_result(left)
         right_run = load_run_result(right)
-        return compare_runs(
+        comparison_result = compare_runs(
             left_run,
             right_run,
             bootstrap_samples=bootstrap_samples,
             seed=seed,
             allow_cross_environment=allow_cross_environment,
         )
+        return left_run, right_run, comparison_result
 
-    comparison = run_cli_command(_action, debug=debug)
+    left_run, right_run, comparison = run_cli_command(_action, debug=debug)
     gate_passed = True
     observed_metric: float | None = None
+    gate_payload: dict[str, JsonValue] | None = None
     if max_regression is not None:
         gate_passed, observed_metric = _evaluate_regression_gate(
             comparison, max_regression=max_regression, gate_mode=gate_mode
         )
+        gate_payload = {
+            "passed": gate_passed,
+            "mode": gate_mode,
+            "max_regression": max_regression,
+            "threshold": -max_regression,
+            "observed": observed_metric,
+        }
+
+    if format_ == "html":
+        redacted_left = apply_redaction(left_run, DEFAULT_REDACTION_POLICY)
+        redacted_right = apply_redaction(right_run, DEFAULT_REDACTION_POLICY)
+        destination = (
+            output if output is not None else right.with_name(f"{left.stem}-vs-{right.stem}.html")
+        )
+        written = HtmlComparisonReporter().write(
+            redacted_left,
+            redacted_right,
+            comparison,
+            destination,
+            gate=gate_payload,
+        )
+        console.print(safe_text(f"report: {written}"), soft_wrap=True)
+        if max_regression is not None and observed_metric is not None:
+            status_label = "PASS" if gate_passed else "FAIL"
+            metric_label = "upper_percentile" if gate_mode == "ci" else "estimate"
+            console.print(
+                safe_text(
+                    f"gate: {status_label} (mode={gate_mode} {metric_label}={observed_metric:.4f} "
+                    f"threshold>={-max_regression:.4f} max_regression={max_regression:.4f})"
+                ),
+                soft_wrap=True,
+            )
+            if not gate_passed:
+                raise typer.Exit(code=int(ExitCode.QUALITY_GATE_FAILED))
+        return
 
     if format_ == "json":
         payload = comparison.model_dump(mode="json")
-        if max_regression is not None and observed_metric is not None:
-            payload["gate"] = {
-                "passed": gate_passed,
-                "mode": gate_mode,
-                "max_regression": max_regression,
-                "threshold": -max_regression,
-                "observed": observed_metric,
-            }
+        if gate_payload is not None:
+            payload["gate"] = gate_payload
         print_output(payload, format_=format_)
         if not gate_passed:
             raise typer.Exit(code=int(ExitCode.QUALITY_GATE_FAILED))
