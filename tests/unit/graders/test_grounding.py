@@ -556,3 +556,183 @@ async def test_factory_without_judge_is_deterministic_only() -> None:
     result = await grader.grade(_grounding_sample(), _execution(_payload()))
     assert result.status is GradeStatus.PASS
     assert len(result.evidence["children"]) == 1
+
+
+# --- normalization caching & single-pass edge cases ---------------------------
+
+
+@pytest.mark.asyncio
+async def test_each_cited_document_and_quote_is_normalized_at_most_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import agentic_evalkit.graders.grounding as grounding_module
+    from agentic_evalkit.graders.contamination import normalize_for_containment
+
+    calls: list[str] = []
+
+    def counting_normalize(text: str) -> str:
+        calls.append(text)
+        return normalize_for_containment(text)
+
+    monkeypatch.setattr(grounding_module, "normalize_for_containment", counting_normalize)
+
+    uncited_doc = "Gamma station stores spare coolant pumps in bay four."
+    sample = EvalSample(
+        sample_id="grounded-citation:cache-1",
+        input={
+            "question": "How do stations maintain equipment?",
+            "documents": [
+                {"doc_id": "doc-a", "title": "Alpha ops", "text": _DOC_A_TEXT},
+                {"doc_id": "doc-b", "title": "Beta ops", "text": _DOC_B_TEXT},
+                {"doc_id": "doc-c", "title": "Gamma ops", "text": uncited_doc},
+            ],
+        },
+        reference=_GOOD_QUOTE_A,
+        metadata={
+            "required_evidence": ["doc-a", "doc-b"],
+            "canary_tokens": [],
+        },
+        tags=("grounded-citation",),
+        source_digest="sha256:cache-row",
+        adapter="grounded-citation-tasks@1",
+    )
+    quote_a2 = "loop is inspected every twelve hours"
+    quote_b2 = "backup fuel cells in a shielded vault"
+    payload = _payload(
+        citations=[
+            {"doc_id": "doc-a", "quote": _GOOD_QUOTE_A},
+            {"doc_id": "doc-a", "quote": quote_a2},
+            {"doc_id": "doc-b", "quote": _GOOD_QUOTE_B},
+            {"doc_id": "doc-b", "quote": quote_b2},
+        ]
+    )
+
+    result = await _grader().grade(sample, _execution(payload))
+    assert result.status is GradeStatus.PASS
+    assert calls.count(_DOC_A_TEXT) == 1
+    assert calls.count(_DOC_B_TEXT) == 1
+    assert calls.count(uncited_doc) == 0
+    assert calls.count(_GOOD_QUOTE_A) == 1
+    assert calls.count(quote_a2) == 1
+    assert calls.count(_GOOD_QUOTE_B) == 1
+    assert calls.count(quote_b2) == 1
+
+
+@pytest.mark.asyncio
+async def test_empty_or_whitespace_quote_skips_document_normalization(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import agentic_evalkit.graders.grounding as grounding_module
+    from agentic_evalkit.graders.contamination import normalize_for_containment
+
+    calls: list[str] = []
+
+    def counting_normalize(text: str) -> str:
+        calls.append(text)
+        return normalize_for_containment(text)
+
+    monkeypatch.setattr(grounding_module, "normalize_for_containment", counting_normalize)
+
+    payload = _payload(
+        citations=[
+            {"doc_id": "doc-a", "quote": "   \t\n  "},
+            {"doc_id": "doc-b", "quote": _GOOD_QUOTE_B},
+        ]
+    )
+    result = await _grader().grade(_grounding_sample(), _execution(payload))
+    assert result.status is GradeStatus.FAIL
+    checks = _checks(result.evidence)
+    assert checks[GroundingCheck.QUOTE_FAITHFULNESS.value]["passed"] is False
+    assert checks[GroundingCheck.QUOTE_FAITHFULNESS.value]["unfaithful_citations"] == [
+        {"doc_id": "doc-a", "quote": "   \t\n  "}
+    ]
+    assert checks[GroundingCheck.EVIDENCE_COVERAGE.value]["uncovered_required_doc_ids"] == ["doc-a"]
+    assert calls.count(_DOC_A_TEXT) == 0
+    assert calls.count(_DOC_B_TEXT) == 1
+
+
+@pytest.mark.asyncio
+async def test_unknown_doc_counts_substantive_and_unfaithful_preserves_duplicates(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import agentic_evalkit.graders.grounding as grounding_module
+    from agentic_evalkit.graders.contamination import normalize_for_containment
+
+    calls: list[str] = []
+
+    def counting_normalize(text: str) -> str:
+        calls.append(text)
+        return normalize_for_containment(text)
+
+    monkeypatch.setattr(grounding_module, "normalize_for_containment", counting_normalize)
+
+    bad_a = "not actually in alpha document at all"
+    bad_b = "not actually in beta document either"
+    unknown_quote = "a substantive quote from an unknown document"
+    payload = _payload(
+        citations=[
+            {"doc_id": "doc-a", "quote": bad_a},
+            {"doc_id": "doc-missing", "quote": unknown_quote},
+            {"doc_id": "doc-b", "quote": bad_b},
+            {"doc_id": "doc-a", "quote": bad_a},
+            {"doc_id": "doc-b", "quote": _GOOD_QUOTE_B},
+        ]
+    )
+    result = await _grader().grade(_grounding_sample(), _execution(payload))
+    assert result.status is GradeStatus.FAIL
+    checks = _checks(result.evidence)
+    assert checks[GroundingCheck.CITATION_PRESENT.value]["substantive_citations"] == 5
+    assert checks[GroundingCheck.CITATION_PRESENT.value]["total_citations"] == 5
+    assert checks[GroundingCheck.CITATION_RESOLUTION.value]["unknown_doc_ids"] == ["doc-missing"]
+    assert checks[GroundingCheck.QUOTE_FAITHFULNESS.value]["unfaithful_citations"] == [
+        {"doc_id": "doc-a", "quote": bad_a},
+        {"doc_id": "doc-b", "quote": bad_b},
+        {"doc_id": "doc-a", "quote": bad_a},
+    ]
+    assert checks[GroundingCheck.EVIDENCE_COVERAGE.value]["uncovered_required_doc_ids"] == ["doc-a"]
+    assert calls.count(_DOC_A_TEXT) == 1
+    assert calls.count(_DOC_B_TEXT) == 1
+
+
+@pytest.mark.asyncio
+async def test_empty_document_text_is_cached_across_multiple_citations(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import agentic_evalkit.graders.grounding as grounding_module
+    from agentic_evalkit.graders.contamination import normalize_for_containment
+
+    calls: list[str] = []
+
+    def counting_normalize(text: str) -> str:
+        calls.append(text)
+        return normalize_for_containment(text)
+
+    monkeypatch.setattr(grounding_module, "normalize_for_containment", counting_normalize)
+
+    sample = EvalSample(
+        sample_id="grounded-citation:empty-doc",
+        input={
+            "question": "Q",
+            "documents": [{"doc_id": "doc-empty", "title": "Empty", "text": ""}],
+        },
+        reference="",
+        metadata={"required_evidence": ["doc-empty"], "canary_tokens": []},
+        tags=("grounded-citation",),
+        source_digest="sha256:empty-doc",
+        adapter="grounded-citation-tasks@1",
+    )
+    payload = _payload(
+        citations=[
+            {"doc_id": "doc-empty", "quote": "first fabricated quote here"},
+            {"doc_id": "doc-empty", "quote": "second fabricated quote here"},
+        ]
+    )
+    result = await _grader().grade(sample, _execution(payload))
+    assert result.status is GradeStatus.FAIL
+    assert calls.count("") == 1
+
+
+def test_quote_is_faithful_rejects_empty_normalized_quote() -> None:
+    from agentic_evalkit.graders.grounding import _quote_is_faithful
+
+    assert _quote_is_faithful("", "some normalized document") is False
