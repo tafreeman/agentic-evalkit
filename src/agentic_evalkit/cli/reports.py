@@ -147,6 +147,8 @@ def load_run_result(path: str | Path) -> EvalRunResult:
     model_input = {key: envelope[key] for key in _REQUIRED_ENVELOPE_KEYS}
     if "schema_version" in envelope:
         model_input["schema_version"] = envelope["schema_version"]
+    if "halt_reason" in envelope:
+        model_input["halt_reason"] = envelope["halt_reason"]
     try:
         return EvalRunResult.model_validate(model_input)
     except ValueError as error:

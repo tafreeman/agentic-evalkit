@@ -207,6 +207,37 @@ Options:
   stops with exit code 2, because your system may already have acted on it.
 - `--retry-interrupted`: with `--resume`, run the cut-off attempts again. Use it
   only after you check that repeating them is safe.
+- `--cost-limit <usd>`, `--token-limit <n>`, `--time-limit <seconds>`: stop
+  starting attempts once the run reaches this total.
+- `--fail-on-error <n>`: stop once `n` attempts have hit an execution or grader
+  error. A decimal such as `0.1` is a share of the planned attempts instead, so
+  `1` means one error and `1.0` means all of them.
+
+### Stop a run at a limit
+
+A limit stops the run between attempts. Attempts already in flight finish and are
+saved, so spending can pass the limit by up to one attempt per concurrent slot.
+The run then writes its report, prints a `halted:` line and exits with code 5,
+without checking `--min-pass-rate` or `--max-failures`.
+
+You can set the same limits in the manifest, and a flag overrides the matching
+field:
+
+```yaml
+limits:
+  cost_limit_usd: 5.0
+  token_limit: 200000
+  time_limit_seconds: 600
+  fail_on_error: 3
+```
+
+The cost and token limits rely on what your target reports. A target that leaves
+out `cost_usd` or its token counts adds nothing to the total, so the limit cannot
+stop that run. You get one warning when this happens.
+
+With `--resume`, saved attempts count toward the cost, token and error limits, so
+raise the limit before you resume a run that reached one. The time limit starts
+again.
 
 ### Select samples
 

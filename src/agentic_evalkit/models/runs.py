@@ -1,8 +1,10 @@
 """Data models describing a run's plan (the manifest) and its actual results (design §5.6)."""
 
+import math
 from datetime import datetime
+from enum import StrEnum
 
-from pydantic import Field, JsonValue, model_validator
+from pydantic import Field, JsonValue, field_validator, model_validator
 
 from agentic_evalkit.models.base import FrozenModel
 from agentic_evalkit.models.datasets import ContaminationMetadata, DatasetRef, ResolvedDataset
@@ -257,6 +259,124 @@ class RunSummary(FrozenModel):
     unavailable: int = 0
 
 
+class RunLimitKind(StrEnum):
+    """Which run-level execution limit caused :class:`EvalRunner` to stop scheduling."""
+
+    COST = "cost"
+    TOKENS = "tokens"
+    TIME = "time"
+    ERROR_COUNT = "error_count"
+    ERROR_RATE = "error_rate"
+
+
+class RunLimits(FrozenModel):
+    """Optional run-level execution limits enforced between scheduled attempts.
+
+    Kept deliberately outside :class:`EvalRunManifest` so adjusting budget or
+    fail-fast caps never alters ADR-0008 statistical provenance or checkpoint
+    resume identity.
+
+    Attributes:
+        cost_limit_usd: Stop scheduling new attempts once cumulative
+            ``cost_usd`` reaches this positive USD ceiling.
+        token_limit: Stop scheduling new attempts once cumulative
+            ``input_tokens + output_tokens`` reaches this positive ceiling.
+        time_limit_seconds: Stop scheduling new attempts once elapsed wall time
+            reaches this positive duration in seconds.
+        fail_on_error: Stop scheduling new attempts once operational errors
+            reach either a positive integer count (``>= 1``) or a fractional
+            error rate in ``(0.0, 1.0]`` of planned attempts.
+    """
+
+    cost_limit_usd: float | None = None
+    token_limit: int | None = None
+    time_limit_seconds: float | None = None
+    fail_on_error: int | float | None = None
+
+    @field_validator("cost_limit_usd", "time_limit_seconds", mode="before")
+    @classmethod
+    def _reject_bool_float_limits(cls, value: object) -> object:
+        if isinstance(value, bool):
+            raise ValueError("limit must be a positive finite number, not a boolean")
+        return value
+
+    @field_validator("token_limit", mode="before")
+    @classmethod
+    def _reject_bool_token_limit(cls, value: object) -> object:
+        if isinstance(value, bool):
+            raise ValueError("token_limit must be a positive integer, not a boolean")
+        return value
+
+    @field_validator("fail_on_error", mode="before")
+    @classmethod
+    def _reject_bool_fail_on_error(cls, value: object) -> object:
+        if isinstance(value, bool):
+            raise ValueError(
+                "fail_on_error must be a positive integer or a float in (0.0, 1.0], not a boolean"
+            )
+        return value
+
+    @field_validator("cost_limit_usd", "time_limit_seconds")
+    @classmethod
+    def _validate_positive_finite_float(cls, value: float | None) -> float | None:
+        if value is None:
+            return None
+        if math.isnan(value) or math.isinf(value) or value <= 0.0:
+            raise ValueError(f"limit must be a positive finite float, got {value}")
+        return value
+
+    @field_validator("token_limit")
+    @classmethod
+    def _validate_positive_token_limit(cls, value: int | None) -> int | None:
+        if value is None:
+            return None
+        if value <= 0:
+            raise ValueError(f"token_limit must be a positive integer, got {value}")
+        return value
+
+    @field_validator("fail_on_error")
+    @classmethod
+    def _validate_fail_on_error(cls, value: int | float | None) -> int | float | None:
+        if value is None:
+            return None
+        if isinstance(value, int):
+            if value < 1:
+                raise ValueError(f"fail_on_error integer count must be >= 1, got {value}")
+            return value
+        if math.isnan(value) or math.isinf(value) or not (0.0 < value <= 1.0):
+            raise ValueError(
+                f"fail_on_error fractional rate must be a finite float in (0.0, 1.0], got {value}"
+            )
+        return value
+
+    @property
+    def is_active(self) -> bool:
+        """Return whether at least one run-level limit is configured."""
+        return (
+            self.cost_limit_usd is not None
+            or self.token_limit is not None
+            or self.time_limit_seconds is not None
+            or self.fail_on_error is not None
+        )
+
+
+class RunHaltReason(FrozenModel):
+    """Structured record attached to :class:`EvalRunResult` when a run limit halts scheduling.
+
+    Attributes:
+        limit_kind: Which run limit triggered the graceful stop.
+        threshold: The configured threshold that was reached.
+        observed: The observed metric value when the limit tripped.
+        skipped_attempts: How many unstarted ``(sample, attempt)`` pairs were
+            skipped after the stop latch fired.
+    """
+
+    limit_kind: RunLimitKind
+    threshold: int | float
+    observed: int | float
+    skipped_attempts: int = Field(ge=0)
+
+
 class EvalRunResult(FrozenModel):
     """The complete record of one evaluation run, evidence and all (design §5.6).
 
@@ -290,3 +410,4 @@ class EvalRunResult(FrozenModel):
     summary: RunSummary = Field(default_factory=RunSummary)
     started_at: datetime
     finished_at: datetime | None = None
+    halt_reason: RunHaltReason | None = None

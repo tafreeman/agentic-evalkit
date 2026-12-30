@@ -62,6 +62,19 @@ def _outcome_counts_section(run: EvalRunResult) -> str:
     )
 
 
+def _halt_section(run: EvalRunResult) -> list[str]:
+    """Say that a run limit stopped the run, because the counts cover only what ran."""
+    halt = run.halt_reason
+    if halt is None:
+        return []
+    return [
+        f"**Stopped early.** The {halt.limit_kind} limit of {halt.threshold} was reached "
+        f"at {halt.observed}, and {halt.skipped_attempts} attempts did not run. "
+        "The counts below cover only the attempts that did.",
+        "",
+    ]
+
+
 def _mapping(aggregates: dict[str, JsonValue], key: str) -> dict[str, JsonValue]:
     """Return ``aggregates[key]`` when it is a nested object, else an empty dict."""
     value = aggregates.get(key)
@@ -187,6 +200,7 @@ def render_markdown(
         "",
         "## Outcome counts",
         "",
+        *_halt_section(run),
         _outcome_counts_section(run),
         "",
         "## Samples",

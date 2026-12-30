@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `run` takes `--cost-limit`, `--token-limit`, `--time-limit` and
+  `--fail-on-error`, and a manifest takes a `limits` block. A run that reaches a
+  limit lets its open attempts finish, writes the report with the reason, and
+  exits with code 5.
 - `run` takes `--sample-id`, `--filter` and `--offset`, and a manifest takes
   `selection.sample_ids`, so you can run chosen samples without editing the
   dataset. An unknown ID, or a filter that matches nothing, is an error.
