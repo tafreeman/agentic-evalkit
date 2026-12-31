@@ -221,6 +221,7 @@ def test_cli_cost_limit_overrides_manifest_and_resumes_checkpoint(
     )
     assert first.exit_code == int(ExitCode.INFRASTRUCTURE_ERROR)
     assert "halted: limit=cost threshold=5.0 observed=5.0 skipped_attempts=2" in first.output
+    assert "--retry-errors" not in first.output
     assert len(metered_first.calls) == 2
 
     # Resume with higher --cost-limit 15.0 without --retry-interrupted.
@@ -244,3 +245,125 @@ def test_cli_cost_limit_overrides_manifest_and_resumes_checkpoint(
     assert resumed.exit_code == int(ExitCode.SUCCESS)
     assert "halted:" not in resumed.output
     assert len(metered_second.calls) == 2
+
+
+class _FlakyMixedTarget:
+    """Returns pass, fail, error, timeout on first run, then passes retried samples."""
+
+    def __init__(self, *, fail_transient: bool) -> None:
+        self._fail_transient = fail_transient
+        self.calls: list[str] = []
+
+    async def execute(
+        self, sample: EvalSample, *, attempt: int, timeout_seconds: float | None
+    ) -> NormalizedExecutionResult:
+        del timeout_seconds
+        self.calls.append(sample.sample_id)
+        now = datetime.now(UTC)
+        question = str(sample.input.get("question", ""))
+        if "2+2" in question:
+            return NormalizedExecutionResult(
+                sample_id=sample.sample_id,
+                attempt=attempt,
+                output={"answer": "wrong"},
+                status=ExecutionStatus.COMPLETED,
+                started_at=now,
+                finished_at=now,
+            )
+        if self._fail_transient and "3+3" in question:
+            return NormalizedExecutionResult(
+                sample_id=sample.sample_id,
+                attempt=attempt,
+                status=ExecutionStatus.ERROR,
+                error={"message": "transient 503"},
+                started_at=now,
+                finished_at=now,
+            )
+        if self._fail_transient and "4+4" in question:
+            return NormalizedExecutionResult(
+                sample_id=sample.sample_id,
+                attempt=attempt,
+                status=ExecutionStatus.TIMEOUT,
+                error={"message": "timed out"},
+                started_at=now,
+                finished_at=now,
+            )
+        return NormalizedExecutionResult(
+            sample_id=sample.sample_id,
+            attempt=attempt,
+            output={"answer": sample.reference},
+            status=ExecutionStatus.COMPLETED,
+            started_at=now,
+            finished_at=now,
+        )
+
+
+def test_cli_retry_errors_hint_recovery_and_quality_gate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    manifest_path = _write_manifest(tmp_path, target_import=f"{__name__}:_target_pass")
+    output_dir = tmp_path / "out"
+    ckpt_dir = tmp_path / "ckpt"
+    monkeypatch.setattr(
+        cli_runs, "build_catalog", lambda *, offline=False: _local_catalog(tmp_path)
+    )
+
+    first_target = _FlakyMixedTarget(fail_transient=True)
+    monkeypatch.setattr(cli_runs, "_build_target", lambda _cfg, **_kwargs: first_target)
+    first = runner.invoke(
+        app,
+        [
+            "run",
+            str(manifest_path),
+            "--yes",
+            "--output-dir",
+            str(output_dir),
+            "--checkpoint-dir",
+            str(ckpt_dir),
+        ],
+    )
+    assert first.exit_code == int(ExitCode.INFRASTRUCTURE_ERROR)
+    assert "--resume --retry-errors" in first.output
+    assert len(first_target.calls) == 4
+
+    # Resume with --retry-errors re-runs only the 2 errored/timed-out samples and exits 0.
+    second_target = _FlakyMixedTarget(fail_transient=False)
+    monkeypatch.setattr(cli_runs, "_build_target", lambda _cfg, **_kwargs: second_target)
+    resumed = runner.invoke(
+        app,
+        [
+            "run",
+            str(manifest_path),
+            "--yes",
+            "--output-dir",
+            str(output_dir),
+            "--checkpoint-dir",
+            str(ckpt_dir),
+            "--resume",
+            "--retry-errors",
+        ],
+    )
+    assert resumed.exit_code == int(ExitCode.SUCCESS), resumed.output
+    assert len(second_target.calls) == 2
+
+    # With a quality gate that fails due to the preserved failing sample, exits with code 6.
+    third_target = _FlakyMixedTarget(fail_transient=False)
+    monkeypatch.setattr(cli_runs, "_build_target", lambda _cfg, **_kwargs: third_target)
+    gated = runner.invoke(
+        app,
+        [
+            "run",
+            str(manifest_path),
+            "--yes",
+            "--output-dir",
+            str(output_dir),
+            "--checkpoint-dir",
+            str(ckpt_dir),
+            "--resume",
+            "--retry-errors",
+            "--min-pass-rate",
+            "1.0",
+        ],
+    )
+    assert gated.exit_code == int(ExitCode.QUALITY_GATE_FAILED), gated.output
+    assert third_target.calls == []

@@ -22,7 +22,9 @@ agentic-evalkit experiments compare <run-directory>
 does any work, so if the config, declared evidence, dataset, target source,
 EvalKit source, Python version, or platform changes, start a new run directory.
 If an attempt was cut off partway, `resume` stops until you add
-`--retry-interrupted`, because the target may already have acted on it. `run`
+`--retry-interrupted`, because the target may already have acted on it. Add
+`--retry-errors` to `resume` to re-run only operational-error and timed-out
+attempts in affected native arms while leaving clean arms untouched. `run`
 and `resume` exit `5` when any native sample errored, timed out, was cancelled,
 or was unavailable.
 

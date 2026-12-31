@@ -985,8 +985,12 @@ def _raise_yes_required() -> None:
 
 def _checkpoint_required() -> None:
     raise ManifestValidationError(
-        message="--resume and --retry-interrupted require --checkpoint-dir"
+        message="--resume, --retry-interrupted, and --retry-errors require --checkpoint-dir"
     )
+
+
+def _resume_required_for_retry_errors() -> None:
+    raise ManifestValidationError(message="--retry-errors requires --resume")
 
 
 def _parse_fail_on_error(raw: str) -> int | float:
@@ -1199,6 +1203,16 @@ def run(
             help="Explicitly retry interrupted attempts after checking target isolation.",
         ),
     ] = False,
+    retry_errors: Annotated[
+        bool,
+        typer.Option(
+            "--retry-errors",
+            help=(
+                "With --checkpoint-dir and --resume, retry attempts that ended in an "
+                "operational error or timeout."
+            ),
+        ),
+    ] = False,
 ) -> None:
     """Run a manifest end to end and write a canonical JSON report."""
     run_cli_command(
@@ -1216,8 +1230,10 @@ def run(
     )
     document = run_cli_command(lambda: load_manifest(manifest_path), debug=debug)
     effective_limits = _merge_run_limits(document.limits, cli_limits)
-    if (resume or retry_interrupted) and checkpoint_dir is None:
+    if (resume or retry_interrupted or retry_errors) and checkpoint_dir is None:
         run_cli_command(lambda: _checkpoint_required(), debug=debug)
+    if retry_errors and not resume:
+        run_cli_command(lambda: _resume_required_for_retry_errors(), debug=debug)
     manifest, adapters, graders = run_cli_command(
         lambda: components_for_document(document), debug=debug
     )
@@ -1308,7 +1324,10 @@ def run(
             if checkpoint_dir is None:
                 return asyncio.run(runner.run(manifest, event_sink=_sink, limits=effective_limits))
             with RunCheckpoint(
-                checkpoint_dir, resume=resume, retry_interrupted=retry_interrupted
+                checkpoint_dir,
+                resume=resume,
+                retry_interrupted=retry_interrupted,
+                retry_errors=retry_errors,
             ) as checkpoint:
                 return asyncio.run(
                     runner.run(
@@ -1373,6 +1392,14 @@ def run(
         console.print(safe_text(f"junit: {junit_path}"), soft_wrap=True)
 
     if result.halt_reason is not None or summary.errors > 0 or summary.timeouts > 0:
+        if checkpoint_dir is not None and (summary.errors > 0 or summary.timeouts > 0):
+            console.print(
+                safe_text(
+                    f"hint: retry errored attempts with --checkpoint-dir {checkpoint_dir} "
+                    "--resume --retry-errors"
+                ),
+                soft_wrap=True,
+            )
         raise typer.Exit(code=int(ExitCode.INFRASTRUCTURE_ERROR))
 
     if min_pass_rate is not None or max_failures is not None:

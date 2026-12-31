@@ -40,6 +40,7 @@ from agentic_evalkit.experiment import (
 )
 from agentic_evalkit.helm import helm_version, run_helm
 from agentic_evalkit.manifest import ManifestDocument, load_manifest
+from agentic_evalkit.models import is_operational_error
 from agentic_evalkit.provenance import compute_environment_fingerprint
 from agentic_evalkit.redaction import DEFAULT_REDACTION_POLICY, redact_text
 from agentic_evalkit.runner import EvalRunner
@@ -150,7 +151,12 @@ def _error_text(error: BaseException) -> str:
 
 
 async def _run_native(
-    arm: ExperimentArm, base: Path, directory: Path, *, retry_interrupted: bool
+    arm: ExperimentArm,
+    base: Path,
+    directory: Path,
+    *,
+    retry_interrupted: bool,
+    retry_errors: bool = False,
 ) -> Path:
     if arm.manifest is None:
         raise ManifestValidationError(message="native arm has no manifest")
@@ -177,10 +183,12 @@ async def _run_native(
                 safe_text(f"{arm.name}: completed {event.sample_id} attempt {event.attempt}")
             )
 
+    has_checkpoint = (directory / "checkpoint.sqlite3").exists()
     with RunCheckpoint(
         directory,
-        resume=(directory / "checkpoint.sqlite3").exists(),
+        resume=has_checkpoint,
         retry_interrupted=retry_interrupted,
+        retry_errors=retry_errors and has_checkpoint,
     ) as checkpoint:
         result = await runner.run(manifest, event_sink=progress, checkpoint=checkpoint)
     result = _with_contamination(result, manifest)
@@ -229,8 +237,18 @@ def _audit_arms(
         console.print(safe_text(f"{arm.name}: integrity {summarize(audit)}"), soft_wrap=True)
 
 
+def _report_has_operational_errors(report_path: Path) -> bool:
+    result = load_run_result(report_path)
+    return any(is_operational_error(sample) for sample in result.samples)
+
+
 async def _execute(
-    config_path: Path, directory: Path, *, resume: bool, retry_interrupted: bool
+    config_path: Path,
+    directory: Path,
+    *,
+    resume: bool,
+    retry_interrupted: bool,
+    retry_errors: bool = False,
 ) -> ExperimentState:
     config_path = config_path.resolve()  # noqa: ASYNC240
     config = load_experiment(config_path)
@@ -265,8 +283,14 @@ async def _execute(
         for arm in config.arms:
             previous = next(item for item in state.arms if item.name == arm.name)
             if previous.status in (ArmStatus.COMPLETED, ArmStatus.PREPARED):
-                _verify_saved_report(directory, previous)
-                continue
+                report_path = _verify_saved_report(directory, previous)
+                if (
+                    not retry_errors
+                    or previous.status is ArmStatus.PREPARED
+                    or arm.helm is not None
+                    or not _report_has_operational_errors(report_path)
+                ):
+                    continue
             if (
                 arm.helm is not None
                 and previous.status in (ArmStatus.RUNNING, ArmStatus.INTERRUPTED)
@@ -288,7 +312,11 @@ async def _execute(
                     await run_helm(arm.helm, arm_dir, arm.name)
                     if arm.helm is not None
                     else await _run_native(
-                        arm, config_path.parent, arm_dir, retry_interrupted=retry_interrupted
+                        arm,
+                        config_path.parent,
+                        arm_dir,
+                        retry_interrupted=retry_interrupted,
+                        retry_errors=retry_errors,
                     )
                 )
                 if _input_identity(config, config_path) != identity:
@@ -362,13 +390,24 @@ def run_experiment(
 def resume_experiment(
     run_dir: Annotated[Path, typer.Argument()],
     retry_interrupted: Annotated[bool, typer.Option("--retry-interrupted")] = False,
+    retry_errors: Annotated[
+        bool,
+        typer.Option(
+            "--retry-errors",
+            help="Retry operational-error and timed-out attempts in native arms.",
+        ),
+    ] = False,
 ) -> None:
     """Continue an unchanged experiment without replaying completed attempts."""
     saved = run_cli_command(lambda: _load_state(run_dir), debug=False)
     state = run_cli_command(
         lambda: asyncio.run(
             _execute(
-                Path(saved.config_path), run_dir, resume=True, retry_interrupted=retry_interrupted
+                Path(saved.config_path),
+                run_dir,
+                resume=True,
+                retry_interrupted=retry_interrupted,
+                retry_errors=retry_errors,
             )
         ),
         debug=False,
