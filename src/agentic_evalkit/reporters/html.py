@@ -17,6 +17,7 @@ element. Client-side DOM updates insert untrusted strings exclusively via
 from __future__ import annotations
 
 import json
+import re
 from typing import TYPE_CHECKING
 
 from jinja2 import Environment, PackageLoader, select_autoescape
@@ -39,6 +40,7 @@ if TYPE_CHECKING:
 _TEMPLATE_NAME = "report.html.j2"
 _COMPARE_TEMPLATE_NAME = "compare_report.html.j2"
 _PREVIEW_LIMIT = 400
+_LINE_BREAK_RE = re.compile(r"[\r\n]+")
 
 
 def _outcome(sample: SampleResult) -> str:
@@ -78,7 +80,25 @@ def _output_text(sample: SampleResult) -> str:
     output = sample.execution.output
     if output is None:
         return "-"
-    return json.dumps(output, sort_keys=True, ensure_ascii=False)
+    if isinstance(output, str):
+        text = output
+    elif isinstance(output, dict):
+        if len(output) == 1:
+            only_value = next(iter(output.values()))
+            text = (
+                only_value
+                if isinstance(only_value, str)
+                else json.dumps(output, sort_keys=True, ensure_ascii=False)
+            )
+        elif isinstance(output.get("text"), str):
+            text = str(output["text"])
+        elif isinstance(output.get("answer"), str):
+            text = str(output["answer"])
+        else:
+            text = json.dumps(output, sort_keys=True, ensure_ascii=False)
+    else:
+        text = json.dumps(output, sort_keys=True, ensure_ascii=False)
+    return _LINE_BREAK_RE.sub(" ", text)
 
 
 def _preview_text(text: str, *, limit: int = _PREVIEW_LIMIT) -> str:

@@ -341,12 +341,19 @@
     var frame = createDrawerFrame(rowIdx, 7);
     var shell = frame.shell;
 
+    var leftToolCalls = lEntry && lEntry.execution && Array.isArray(lEntry.execution.tool_calls) ? lEntry.execution.tool_calls : [];
+    var rightToolCalls = rEntry && rEntry.execution && Array.isArray(rEntry.execution.tool_calls) ? rEntry.execution.tool_calls : [];
+    var totalToolCalls = leftToolCalls.length + rightToolCalls.length;
+    var hasLeftError = Boolean(lEntry && lEntry.execution && lEntry.execution.error !== null && lEntry.execution.error !== undefined);
+    var hasRightError = Boolean(rEntry && rEntry.execution && rEntry.execution.error !== null && rEntry.execution.error !== undefined);
+    var hasAnyError = hasLeftError || hasRightError;
+
     var tabs = [
       { id: "side", label: "Side-by-Side Output & Evidence" },
       { id: "prompt", label: "Prompt & Reference" },
-      { id: "tools", label: "Tool Calls" },
+      { id: "tools", label: "Tool Calls (" + totalToolCalls + ")" },
       { id: "telemetry", label: "Telemetry" },
-      { id: "error", label: "Error Details" }
+      { id: "error", label: hasAnyError ? "Error Details (!)" : "Error Details", isError: hasAnyError }
     ];
     var idPrefix = "diff-" + rowIdx;
     var panels = {};
@@ -358,6 +365,9 @@
     function renderOutputEvidence(pane, entry) {
       var exec = entry.execution || {};
       var grade = entry.grade || null;
+      if (exec.error !== null && exec.error !== undefined) {
+        pane.appendChild(codeBlock("Execution Error Payload", exec.status || "error", safeStringify(exec.error), true));
+      }
       pane.appendChild(codeBlock("Output", exec.status || "", formatOutputText(exec.output), false));
       var scoreText = grade && grade.score !== null && grade.score !== undefined ? "score " + Number(grade.score).toFixed(2) : "ungraded";
       var isFail = grade && (grade.status === "fail" || grade.status === "error");
@@ -374,7 +384,7 @@
     var refEntry = rEntry || lEntry;
     var promptStack = el("div", "pane-stack");
     if (refEntry && refEntry.sample) {
-      promptStack.appendChild(codeBlock("Prompt (EvalSample.input)", "", safeStringify(refEntry.sample.input), false));
+      promptStack.appendChild(codeBlock("Prompt", "", safeStringify(refEntry.sample.input), false));
       promptStack.appendChild(codeBlock("Reference Answer", "", refEntry.sample.reference !== null && refEntry.sample.reference !== undefined ? refEntry.sample.reference : "(none)", false));
     } else {
       promptStack.appendChild(el("div", "empty-state", "Prompt unavailable."));
