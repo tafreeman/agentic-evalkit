@@ -49,6 +49,7 @@ from agentic_evalkit.models import (
 from agentic_evalkit.models.assertions import AssertionsGraderConfig
 from agentic_evalkit.models.base import FrozenModel
 from agentic_evalkit.models.field_map import FieldMapConfig
+from agentic_evalkit.models.llm_judge import LlmJudgeGraderConfig
 
 # There are two different "JsonValue" types in this codebase:
 # ``errors.JsonValue`` (a standard-library-only type that
@@ -165,7 +166,7 @@ class _ManifestFile(FrozenModel):
     baseline_compatibility_rules: dict[str, ModelJsonValue] = Field(default_factory=dict)
     contamination: ContaminationMetadata | None = None
     field_map: FieldMapConfig | None = None
-    grader_config: AssertionsGraderConfig | None = None
+    grader_config: dict[str, ModelJsonValue] | None = None
     components: ComponentFactoryConfig | None = None
     limits: RunLimits | None = None
 
@@ -193,7 +194,7 @@ class ManifestDocument(FrozenModel):
 
     manifest: EvalRunManifest
     field_map: FieldMapConfig | None = None
-    grader_config: AssertionsGraderConfig | None = None
+    grader_config: AssertionsGraderConfig | LlmJudgeGraderConfig | None = None
     components: ComponentFactoryConfig | None = None
     limits: RunLimits | None = None
     target: CallableTargetConfig | SubprocessTargetConfig | HttpTargetConfig = Field(
@@ -201,7 +202,7 @@ class ManifestDocument(FrozenModel):
     )
 
 
-def _field_errors(error: ValidationError) -> tuple[ErrorContextValue, ...]:
+def _field_errors(error: ValidationError, *, prefix: str = "") -> tuple[ErrorContextValue, ...]:
     """Turn a Pydantic ``ValidationError`` into a simple list of (field path, message) pairs.
 
     Returns a tuple rather than a list on purpose: the ``errors.JsonValue``
@@ -214,7 +215,14 @@ def _field_errors(error: ValidationError) -> tuple[ErrorContextValue, ...]:
     complaining about a type mismatch.
     """
     entries: tuple[ErrorContextValue, ...] = tuple(
-        {"path": ".".join(str(part) for part in item["loc"]) or "<root>", "message": item["msg"]}
+        {
+            "path": (
+                f"{prefix}.{'.'.join(str(part) for part in item['loc'])}"
+                if prefix and item["loc"]
+                else (prefix or ".".join(str(part) for part in item["loc"]) or "<root>")
+            ),
+            "message": item["msg"],
+        }
         for item in error.errors()
     )
     return entries
@@ -321,23 +329,43 @@ def load_manifest(path: str | Path) -> ManifestDocument:
         raise ManifestValidationError(message="field_map is only valid with adapter field-map@1")
     if parsed.field_map is not None and parsed.components is not None:
         raise ManifestValidationError(message="choose either field_map or components")
-    if parsed.grader == "assertions@1" and parsed.grader_config is None:
-        raise ManifestValidationError(
-            message="assertions@1 requires a grader_config block",
-            context={
-                "errors": ({"path": "grader_config", "message": "required for assertions@1"},)
-            },
+    validated_grader_config: AssertionsGraderConfig | LlmJudgeGraderConfig | None = None
+    if parsed.grader in {"assertions@1", "llm-judge@1"}:
+        if parsed.grader_config is None:
+            raise ManifestValidationError(
+                message=f"{parsed.grader} requires a grader_config block",
+                context={
+                    "errors": (
+                        {"path": "grader_config", "message": f"required for {parsed.grader}"},
+                    )
+                },
+            )
+        config_model: type[AssertionsGraderConfig] | type[LlmJudgeGraderConfig] = (
+            AssertionsGraderConfig if parsed.grader == "assertions@1" else LlmJudgeGraderConfig
         )
-    if parsed.grader_config is not None and parsed.grader != "assertions@1":
+        try:
+            validated_grader_config = config_model.model_validate(parsed.grader_config)
+        except ValidationError as error:
+            raise ManifestValidationError(
+                message=f"manifest file {resolved_path} failed validation",
+                context={
+                    "path": str(resolved_path),
+                    "errors": _field_errors(error, prefix="grader_config"),
+                },
+            ) from error
+    elif parsed.grader_config is not None:
         raise ManifestValidationError(
-            message="grader_config is only valid with grader assertions@1",
+            message="grader_config is only valid with grader assertions@1 or llm-judge@1",
             context={
                 "errors": (
-                    {"path": "grader_config", "message": "only valid with grader assertions@1"},
+                    {
+                        "path": "grader_config",
+                        "message": "only valid with grader assertions@1 or llm-judge@1",
+                    },
                 )
             },
         )
-    if parsed.grader_config is not None and parsed.components is not None:
+    if validated_grader_config is not None and parsed.components is not None:
         raise ManifestValidationError(
             message="choose either grader_config or components",
             context={
@@ -355,7 +383,7 @@ def load_manifest(path: str | Path) -> ManifestDocument:
         manifest=manifest,
         target=parsed.target,
         field_map=parsed.field_map,
-        grader_config=parsed.grader_config,
+        grader_config=validated_grader_config,
         components=components,
         limits=parsed.limits,
     )

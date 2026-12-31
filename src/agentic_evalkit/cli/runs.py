@@ -70,7 +70,7 @@ from agentic_evalkit.cli._scoring import (
     KNOWN_GRADERS as _KNOWN_GRADERS,
 )
 from agentic_evalkit.cli._scoring import (
-    assertions_grader,
+    declarative_grader,
 )
 from agentic_evalkit.cli._scoring import (
     enforce_calibration_gating as _enforce_calibration_gating,
@@ -841,7 +841,7 @@ def components_for_document(
     adapters = dict(_KNOWN_ADAPTERS)
     graders = dict(_KNOWN_GRADERS)
     if document.grader_config is not None:
-        grader_name, graders[grader_name] = assertions_grader(document.grader_config)
+        grader_name, graders[grader_name] = declarative_grader(document.grader_config)
         manifest = manifest.model_copy(update={"grader": grader_name})
     if document.field_map is not None:
         identity = digest(document.field_map.model_dump(mode="json"))

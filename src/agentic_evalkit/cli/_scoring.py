@@ -8,7 +8,11 @@ calibration quality gates without ever importing any ``ExecutionTarget``.
 from __future__ import annotations
 
 import math
+import os
+from pathlib import Path
 from typing import TYPE_CHECKING
+
+from pydantic import ValidationError
 
 from agentic_evalkit.benchmarks.swebench_docker import (
     SweBenchDockerHarnessExecutor,
@@ -17,6 +21,7 @@ from agentic_evalkit.benchmarks.swebench_docker import (
 from agentic_evalkit.checkpoints import digest
 from agentic_evalkit.errors import ManifestValidationError
 from agentic_evalkit.examples.reference_judge import ReferenceJudgeClient
+from agentic_evalkit.graders.calibration import CalibrationArtifact
 from agentic_evalkit.graders.composite import CompositeGrader, WeightedGrader
 from agentic_evalkit.graders.deterministic import (
     ContainsGrader,
@@ -27,12 +32,16 @@ from agentic_evalkit.graders.deterministic import (
 from agentic_evalkit.graders.exact import ExactMatchGrader
 from agentic_evalkit.graders.grounding import build_grounded_citation_grader
 from agentic_evalkit.graders.harness import HarnessGrader
+from agentic_evalkit.graders.http_judge import HttpLlmJudgeClient
 from agentic_evalkit.graders.judge import JudgeGrader
+from agentic_evalkit.models.assertions import AssertionsGraderConfig
 from agentic_evalkit.stats import aggregate_run
 
 if TYPE_CHECKING:
+    import httpx
+
     from agentic_evalkit.models import EvalRunResult, GradeResult
-    from agentic_evalkit.models.assertions import AssertionsGraderConfig
+    from agentic_evalkit.models.llm_judge import LlmJudgeGraderConfig
     from agentic_evalkit.ports.graders import Grader
 
 _OBJECTIVE_GRADER_TYPES: frozenset[str] = frozenset(
@@ -151,6 +160,121 @@ def assertions_grader(config: AssertionsGraderConfig) -> tuple[str, Grader]:
     return name, compile_assertions_grader(config, name=name)
 
 
+def _load_calibration_artifact(
+    calibration_path: str,
+    *,
+    allowed_roots: tuple[Path, ...] | None = None,
+) -> CalibrationArtifact:
+    """Read and validate a calibration JSON artifact confined to the working tree."""
+    roots = tuple(root.resolve() for root in (allowed_roots or (Path.cwd(),)))
+    candidate = Path(calibration_path)
+    resolved = (
+        candidate.resolve() if candidate.is_absolute() else (Path.cwd() / candidate).resolve()
+    )
+    if not any(resolved.is_relative_to(root) for root in roots) or not resolved.is_file():
+        raise ManifestValidationError(
+            message=(
+                f"calibration_path {calibration_path!r} could not be read "
+                "(must be an existing file within the working directory)"
+            ),
+            context={
+                "errors": (
+                    {
+                        "path": "grader_config.calibration_path",
+                        "message": "must be an existing file within the working directory",
+                    },
+                )
+            },
+        )
+    try:
+        raw_text = resolved.read_text(encoding="utf-8")
+    except OSError as error:
+        raise ManifestValidationError(
+            message=f"could not read calibration_path {calibration_path!r}: {error}",
+            context={
+                "errors": ({"path": "grader_config.calibration_path", "message": str(error)},)
+            },
+        ) from error
+    try:
+        return CalibrationArtifact.model_validate_json(raw_text)
+    except ValidationError as error:
+        raise ManifestValidationError(
+            message=f"calibration_path {calibration_path!r} is not a valid CalibrationArtifact",
+            context={
+                "errors": (
+                    {
+                        "path": "grader_config.calibration_path",
+                        "message": error.errors()[0]["msg"],
+                    },
+                )
+            },
+        ) from error
+
+
+def build_llm_judge_client(
+    config: LlmJudgeGraderConfig,
+    *,
+    client: httpx.AsyncClient | None = None,
+) -> HttpLlmJudgeClient:
+    """Construct an :class:`HttpLlmJudgeClient` from a manifest ``llm-judge@1`` config.
+
+    Credentials are resolved only through ``credential_hook`` environment
+    variable lookup at runtime, matching :func:`_load_http_target`.
+    """
+    headers = None
+    if config.credential_hook:
+        token = os.environ.get(config.credential_hook)
+        if token:
+
+            def _headers() -> dict[str, str]:
+                return {"Authorization": f"Bearer {token}"}
+
+            headers = _headers
+    return HttpLlmJudgeClient(
+        base_url=config.base_url,
+        model=config.model,
+        rubric=config.rubric,
+        client=client,
+        headers=headers,
+        temperature=config.temperature,
+        max_tokens=config.max_tokens,
+        seed=config.seed,
+        timeout_seconds=config.timeout_seconds,
+    )
+
+
+def llm_judge_grader(
+    config: LlmJudgeGraderConfig,
+    *,
+    client: httpx.AsyncClient | None = None,
+    allowed_roots: tuple[Path, ...] | None = None,
+) -> tuple[str, JudgeGrader]:
+    """Build a manifest's ``llm-judge@1`` grader under a config-pinned identity."""
+    name = f"llm-judge@1:{digest(config.model_dump(mode='json'))}"
+    calibration = (
+        _load_calibration_artifact(config.calibration_path, allowed_roots=allowed_roots)
+        if config.calibration_path is not None
+        else None
+    )
+    judge_client = build_llm_judge_client(config, client=client)
+    return name, JudgeGrader(
+        judge_client,
+        calibration=calibration,
+        gate=config.gate,
+        pass_score_threshold=config.pass_score_threshold,
+        name=name,
+    )
+
+
+def declarative_grader(
+    config: AssertionsGraderConfig | LlmJudgeGraderConfig,
+) -> tuple[str, Grader]:
+    """Dispatch a manifest's ``grader_config`` to its concrete grader builder."""
+    if isinstance(config, AssertionsGraderConfig):
+        return assertions_grader(config)
+    return llm_judge_grader(config)
+
+
 def validate_run_gates(*, min_pass_rate: float | None, max_failures: int | None) -> None:
     """Validate quality gate CLI options upfront."""
     if min_pass_rate is not None and (
@@ -251,9 +375,12 @@ __all__ = [
     "KNOWN_GRADERS",
     "assertions_grader",
     "build_known_graders",
+    "build_llm_judge_client",
+    "declarative_grader",
     "enforce_calibration_gating",
     "evaluate_run_gates",
     "extract_answer",
     "is_gating_grade",
+    "llm_judge_grader",
     "validate_run_gates",
 ]
