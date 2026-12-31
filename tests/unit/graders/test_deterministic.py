@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 import pytest
+from pydantic import ValidationError
 
 from agentic_evalkit.graders import deterministic as deterministic_mod
 from agentic_evalkit.graders.deterministic import (
@@ -310,3 +311,52 @@ async def test_nested_list_index_and_dict_coercion_in_output_path() -> None:
         _execution({"choices": [{"message": {"city": "Paris"}}]}),
     )
     assert res.status is GradeStatus.PASS
+
+
+@pytest.mark.asyncio
+async def test_json_schema_grader_never_fetches_a_remote_reference(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fetched: list[Any] = []
+
+    def _record(*args: Any, **_kwargs: Any) -> None:
+        fetched.append(args)
+        raise OSError("network access from a deterministic grader")
+
+    monkeypatch.setattr("urllib.request.urlopen", _record)
+    grader = JsonSchemaGrader(name="remote", schema={"$ref": "https://example.com/schema.json"})
+
+    with pytest.raises(Exception, match=r"schema\.json"):
+        await grader.grade(_sample(), _execution({"answer": {"status": "ok"}}))
+
+    assert fetched == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "grader",
+    [ContainsGrader(name="contains"), StartsWithGrader(name="starts")],
+    ids=["contains", "starts_with"],
+)
+async def test_empty_reference_abstains_instead_of_always_passing(
+    grader: ContainsGrader | StartsWithGrader,
+) -> None:
+    result = await grader.grade(_sample(""), _execution({"answer": "anything"}))
+
+    assert result.status is GradeStatus.ABSTAIN
+
+
+@pytest.mark.parametrize(
+    "assertion",
+    [
+        {"type": "contains", "value": ""},
+        {"type": "icontains", "value": ""},
+        {"type": "starts_with", "value": ""},
+        {"type": "contains_any", "values": ["yes", ""]},
+        {"type": "contains_all", "values": [""]},
+    ],
+    ids=lambda assertion: str(assertion["type"]),
+)
+def test_config_rejects_a_substring_that_matches_everything(assertion: dict[str, Any]) -> None:
+    with pytest.raises(ValidationError):
+        AssertionsGraderConfig.model_validate({"assertions": [assertion]})

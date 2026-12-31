@@ -124,7 +124,7 @@ The other two kinds are `callable` (a Python `module.path:function` import strin
 The manifest's `adapter` and `grader` must be names the CLI knows:
 
 - Adapters (they turn dataset rows into test items): `gsm8k@1`, `swebench-verified@1`, `grounded-citation-tasks@1`, and `field-map@1`, which maps fields from any JSON row.
-- Graders: `normalized-exact@1`, `judge-reference@1`, `composite-reference@1`, `grounded-citation@1`, `swebench-harness@1`.
+- Graders: `normalized-exact@1`, `normalized-exact-ci@1`, `contains@1`, `icontains@1`, `regex@1`, `is-json@1`, `assertions@1`, `judge-reference@1`, `composite-reference@1`, `grounded-citation@1`, `swebench-harness@1`.
 
 For example, the manifest below tests a program against your own questions, where each row in `questions.jsonl` looks like `{"id": "q1", "question": "What is 6 x 7?", "answer": "42"}`:
 

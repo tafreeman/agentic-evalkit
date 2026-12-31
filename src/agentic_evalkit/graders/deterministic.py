@@ -251,7 +251,7 @@ class ContainsGrader:
         text = extracted
 
         target = self._expected if self._expected is not None else sample.reference
-        if target is None:
+        if not target:  # "" is in every string, so it would always pass
             return _abstain_result(
                 sample=sample,
                 grader=self._name,
@@ -375,7 +375,7 @@ class StartsWithGrader:
         text = extracted
 
         target = self._prefix if self._prefix is not None else sample.reference
-        if target is None:
+        if not target:  # "" is in every string, so it would always pass
             return _abstain_result(
                 sample=sample,
                 grader=self._name,
@@ -549,13 +549,18 @@ class IsJsonGrader:
 
 
 def _load_jsonschema_validator(schema: dict[str, JsonValue]) -> Any | None:
-    """Build a Draft 2020-12 validator if ``jsonschema`` is installed, else ``None``."""
+    """Build a Draft 2020-12 validator if ``jsonschema`` is installed, else ``None``.
+
+    The empty registry matters: without one, ``jsonschema`` fetches a ``$ref``
+    that names a URL, and a deterministic grader must never touch the network.
+    """
     try:
         from jsonschema import Draft202012Validator
+        from referencing import Registry
     except ImportError:
         return None
     Draft202012Validator.check_schema(schema)
-    return Draft202012Validator(schema)
+    return Draft202012Validator(schema, registry=Registry())
 
 
 class JsonSchemaGrader:

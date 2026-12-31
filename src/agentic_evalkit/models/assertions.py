@@ -28,6 +28,9 @@ __all__ = [
     "regex_flags_to_int",
 ]
 
+#: "" is in every string, so a check for it could never fail.
+_NonEmptyText = Annotated[str, Field(min_length=1)]
+
 RegexFlagName = Literal["ignorecase", "multiline", "dotall"]
 
 _REGEX_FLAG_MAP: dict[RegexFlagName, int] = {
@@ -80,7 +83,7 @@ class ContainsAssertion(_BaseAssertion):
     """Substring check against ``value`` or the sample reference."""
 
     type: Literal["contains"] = "contains"
-    value: str | None = None
+    value: str | None = Field(default=None, min_length=1)
     case_sensitive: bool = True
 
 
@@ -88,14 +91,14 @@ class IContainsAssertion(_BaseAssertion):
     """Case-insensitive substring check against ``value`` or the sample reference."""
 
     type: Literal["icontains"] = "icontains"
-    value: str | None = None
+    value: str | None = Field(default=None, min_length=1)
 
 
 class ContainsAllAssertion(_BaseAssertion):
     """Checks that every configured substring appears in the extracted output."""
 
     type: Literal["contains_all"] = "contains_all"
-    values: tuple[str, ...] = Field(min_length=1)
+    values: tuple[_NonEmptyText, ...] = Field(min_length=1)
     case_sensitive: bool = True
 
 
@@ -103,7 +106,7 @@ class ContainsAnyAssertion(_BaseAssertion):
     """Checks that at least one configured substring appears in the extracted output."""
 
     type: Literal["contains_any"] = "contains_any"
-    values: tuple[str, ...] = Field(min_length=1)
+    values: tuple[_NonEmptyText, ...] = Field(min_length=1)
     case_sensitive: bool = True
 
 
@@ -111,7 +114,7 @@ class StartsWithAssertion(_BaseAssertion):
     """Prefix check against ``value`` or the sample reference."""
 
     type: Literal["starts_with"] = "starts_with"
-    value: str | None = None
+    value: str | None = Field(default=None, min_length=1)
     case_sensitive: bool = True
 
 
