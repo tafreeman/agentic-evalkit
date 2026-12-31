@@ -120,7 +120,7 @@
   .telemetry-strip strong { color: var(--text); font-weight: 600; }
   .kv-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(min(220px, 100%), 1fr));
     gap: 10px;
   }
   .kv-card {
@@ -290,12 +290,12 @@
         <option value="cost:desc">Sort: Cost desc</option>
         <option value="cost:asc">Sort: Cost asc</option>
       </select>
-      <span id="visible-count" class="visible-count">Showing {{ sample_rows|length }} of {{ sample_rows|length }} samples</span>
+      <span id="visible-count" class="visible-count" role="status" aria-live="polite" aria-atomic="true">Showing {{ sample_rows|length }} of {{ sample_rows|length }} samples</span>
     </div>
   </section>
 
   <section class="table-card">
-    <div class="table-scroll">
+    <div class="table-scroll" tabindex="0" role="region" aria-label="Evaluation samples table">
       <table id="sample-table">
         <caption class="sr-only">Evaluation samples for run {{ run.run_id }}</caption>
         <thead>
@@ -380,16 +380,14 @@
     }
     var parts = [
       entry.sample ? entry.sample.sample_id : "",
-      entry.sample ? safeStringify(entry.sample.input) : "",
-      entry.sample && entry.sample.reference ? entry.sample.reference : "",
-      entry.execution ? safeStringify(entry.execution.output) : "",
-      entry.execution && entry.execution.error ? safeStringify(entry.execution.error) : "",
-      entry.grade && entry.grade.evidence ? safeStringify(entry.grade.evidence) : ""
+      entry.sample ? compactStringify(entry.sample.input) : "",
+      entry.sample && entry.sample.reference ? compactStringify(entry.sample.reference) : "",
+      entry.execution ? compactStringify(entry.execution.output) : "",
+      entry.execution && entry.execution.error ? compactStringify(entry.execution.error) : "",
+      entry.grade && entry.grade.evidence ? compactStringify(entry.grade.evidence) : ""
     ];
     return parts.join("\n").toLowerCase();
   }
-
-  var searchCache = samples.map(buildSearchHaystack);
 
   function kvCard(label, value) {
     var card = el("div", "kv-card");
@@ -437,12 +435,13 @@
       { id: "telemetry", label: "Telemetry" },
       { id: "error", label: hasError ? "Error Details (!)" : "Error Details" }
     ];
+    var idPrefix = "sample-" + index;
     var panels = {};
     var metaNode = el("span", "drawer-meta-id", "Sample ID: " + (sample.sample_id || "") + " (attempt " + (exec.attempt || 1) + ")");
-    shell.appendChild(buildDrawerHeader(tabs, panels, metaNode));
+    shell.appendChild(buildDrawerHeader(tabs, panels, metaNode, idPrefix, "Sample details"));
 
     // Tab 1: Output & Evidence (two-column overview matching Stitch design)
-    var outputPanel = el("div", "drawer-panel");
+    var outputPanel = createDrawerPanel(idPrefix, "output", true);
     var grid = el("div", "two-col");
     var leftPane = el("div", "pane-stack");
     leftPane.appendChild(
@@ -506,7 +505,7 @@
     shell.appendChild(outputPanel);
 
     // Tab 2: Prompt & Reference (full structured input & metadata)
-    var promptPanel = el("div", "drawer-panel is-hidden");
+    var promptPanel = createDrawerPanel(idPrefix, "prompt", false);
     var promptStack = el("div", "pane-stack");
     promptStack.appendChild(codeBlock("Structured Input (EvalSample.input)", "", safeStringify(sample.input), false));
     promptStack.appendChild(
@@ -531,7 +530,7 @@
     shell.appendChild(promptPanel);
 
     // Tab 3: Tool Calls
-    var toolsPanel = el("div", "drawer-panel is-hidden");
+    var toolsPanel = createDrawerPanel(idPrefix, "tools", false);
     if (toolCalls.length === 0) {
       toolsPanel.appendChild(el("div", "empty-state", "No tool calls recorded for this sample."));
     } else {
@@ -540,6 +539,9 @@
         var callName = (call && (call.name || call.tool || call.function)) ? String(call.name || call.tool || call.function) : "tool_call";
         card.appendChild(el("div", "tool-call-head", "#" + (idx + 1) + " " + callName));
         var body = el("pre", "code-box", safeStringify(call));
+        body.setAttribute("tabindex", "0");
+        body.setAttribute("role", "region");
+        body.setAttribute("aria-label", "Tool call #" + (idx + 1) + " " + callName);
         body.style.border = "none";
         body.style.borderRadius = "0";
         card.appendChild(body);
@@ -550,7 +552,7 @@
     shell.appendChild(toolsPanel);
 
     // Tab 4: Telemetry
-    var telPanel = el("div", "drawer-panel is-hidden");
+    var telPanel = createDrawerPanel(idPrefix, "telemetry", false);
     var telGrid = el("div", "kv-grid");
     telGrid.appendChild(kvCard("Execution Status", exec.status || "-"));
     telGrid.appendChild(kvCard("Attempt", String(exec.attempt || 1)));
@@ -574,7 +576,7 @@
     shell.appendChild(telPanel);
 
     // Tab 5: Error Details
-    var errPanel = el("div", "drawer-panel is-hidden");
+    var errPanel = createDrawerPanel(idPrefix, "error", false);
     if (hasError) {
       errPanel.appendChild(codeBlock("Execution Error Payload", exec.status || "error", safeStringify(exec.error), true));
     } else {
@@ -612,7 +614,9 @@
     searchInput: document.getElementById("sample-search"),
     sortSelect: document.getElementById("sample-sort"),
     countUnit: "samples",
-    searchCache: searchCache,
+    buildSearchHaystack: function (_row, idx) {
+      return buildSearchHaystack(samples[idx]);
+    },
     buildDrawerRow: buildDrawerRow,
     compareRows: compareRows,
     matchesFilter: function (row, activeFilter) {

@@ -363,6 +363,143 @@ def test_html_templates_extend_shared_base_template() -> None:
         assert "function parseNumeric(" not in source
 
 
+def test_html_report_includes_aria_tabs_and_focusable_scroll_regions(
+    tmp_path: Path, pass_error_timeout_and_provenance_run: EvalRunResult
+) -> None:
+    content = (
+        HtmlReporter()
+        .write(pass_error_timeout_and_provenance_run, tmp_path / "run.html", generated_at="fixed")
+        .read_text(encoding="utf-8")
+    )
+
+    assert (
+        '<div class="table-scroll" tabindex="0" role="region" '
+        'aria-label="Evaluation samples table">' in content
+    )
+    assert ".table-scroll:focus-visible," in content
+    assert "pre.code-box:focus-visible" in content
+    assert ".drawer-tab:focus-visible" in content
+    assert 'panel.setAttribute("role", "tabpanel")' in content
+    assert 'panel.setAttribute("aria-labelledby"' in content
+    assert 'btn.setAttribute("aria-controls"' in content
+    assert 'btn.setAttribute("tabindex"' in content
+    assert 'ev.key === "ArrowRight"' in content
+    assert 'ev.key === "ArrowLeft"' in content
+    assert 'ev.key === "Home"' in content
+    assert 'ev.key === "End"' in content
+    assert 'ev.key === "Escape"' in content
+    assert 'buildDrawerHeader(tabs, panels, metaNode, idPrefix, "Sample details")' in content
+    assert 'body.setAttribute("tabindex", "0")' in content
+    assert 'body.setAttribute("role", "region")' in content
+
+
+def test_html_comparison_report_includes_aria_tabs_and_focusable_scroll_regions(
+    tmp_path: Path, pass_error_timeout_and_provenance_run: EvalRunResult
+) -> None:
+    from agentic_evalkit.reporters import HtmlComparisonReporter
+    from agentic_evalkit.stats import compare_runs
+
+    left = pass_error_timeout_and_provenance_run
+    right = left.model_copy(update={"run_id": "run-002"})
+    comparison = compare_runs(left, right, bootstrap_samples=200, seed=7)
+    content = (
+        HtmlComparisonReporter()
+        .write(left, right, comparison, tmp_path / "diff.html", generated_at="fixed")
+        .read_text(encoding="utf-8")
+    )
+
+    assert (
+        '<div class="table-scroll" tabindex="0" role="region" '
+        'aria-label="Comparison diff entries table">' in content
+    )
+    assert ".table-scroll:focus-visible," in content
+    assert "pre.code-box:focus-visible" in content
+    assert ".drawer-tab:focus-visible" in content
+    assert 'panel.setAttribute("role", "tabpanel")' in content
+    assert 'ev.key === "Escape"' in content
+    assert '"Comparison details"' in content
+
+
+def test_sample_row_excludes_unused_serialized_fields(
+    pass_error_timeout_and_provenance_run: EvalRunResult,
+) -> None:
+    from agentic_evalkit.reporters import html as html_module
+
+    base = pass_error_timeout_and_provenance_run.samples[0]
+    rich = base.model_copy(
+        update={
+            "sample": base.sample.model_copy(
+                update={"input": {"prompt": "What is 6 * 7?"}, "reference": "42"}
+            ),
+            "execution": base.execution.model_copy(
+                update={
+                    "output": {"answer": "x" * 450},
+                    "error": {"detail": "transient"},
+                }
+            ),
+        }
+    )
+
+    row = html_module._sample_row(rich)
+    for unused_key in ("prompt_text", "reference", "output_text", "evidence_json", "error_json"):
+        assert unused_key not in row
+    assert row["sample_id"] == rich.sample.sample_id
+    assert row["has_error"] is True
+    assert isinstance(row["output_preview"], str)
+    assert row["output_preview"].endswith("...")
+
+
+def test_html_reports_include_wcag_control_contrast_reflow_and_live_status_region(
+    tmp_path: Path, pass_error_timeout_and_provenance_run: EvalRunResult
+) -> None:
+    from agentic_evalkit.reporters import HtmlComparisonReporter
+    from agentic_evalkit.stats import compare_runs
+
+    run = pass_error_timeout_and_provenance_run
+    single_html = (
+        HtmlReporter()
+        .write(run, tmp_path / "run.html", generated_at="fixed")
+        .read_text(encoding="utf-8")
+    )
+
+    right = run.model_copy(update={"run_id": "run-002"})
+    comparison = compare_runs(run, right, bootstrap_samples=200, seed=7)
+    compare_html = (
+        HtmlComparisonReporter()
+        .write(run, right, comparison, tmp_path / "diff.html", generated_at="fixed")
+        .read_text(encoding="utf-8")
+    )
+
+    for content in (single_html, compare_html):
+        # SC 1.4.11: dedicated control border token applied to interactive toolbar controls
+        assert "--border: #c5c6cb;" in content
+        assert "--border-control: #767676;" in content
+        assert re.search(
+            r"\.filter-button\s*\{[^}]*border:\s*1px solid var\(--border-control\);", content
+        )
+        assert re.search(
+            r"\.search-input\s*\{[^}]*border:\s*1px solid var\(--border-control\);", content
+        )
+        assert re.search(
+            r"\.sort-select\s*\{[^}]*border:\s*1px solid var\(--border-control\);", content
+        )
+        assert ".search-input:focus, .sort-select:focus" in content
+
+        # SC 1.4.10: viewport-clamped sticky drawer inside .table-scroll with wrapping
+        assert "container-type: inline-size;" in content
+        assert "position: sticky;" in content
+        assert "max-width: 100cqi;" in content
+        assert "overflow-wrap: anywhere;" in content
+
+        # SC 4.1.3: polite atomic live region on #visible-count with 300ms search debounce
+        assert (
+            '<span id="visible-count" class="visible-count" role="status" '
+            'aria-live="polite" aria-atomic="true">'
+        ) in content
+        assert "SEARCH_ANNOUNCE_DEBOUNCE_MS = 300;" in content
+        assert "renderTable({ debounceCount: SEARCH_ANNOUNCE_DEBOUNCE_MS });" in content
+
+
 # --- Accessible table markup (WCAG 2.2 SC 1.3.1, 2.1.1, 4.1.2) --------------
 
 
