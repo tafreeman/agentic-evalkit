@@ -118,44 +118,6 @@
     font-variant-numeric: tabular-nums;
   }
   .telemetry-strip strong { color: var(--text); font-weight: 600; }
-  .kv-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(min(220px, 100%), 1fr));
-    gap: 10px;
-  }
-  .kv-card {
-    padding: 10px 12px;
-    background: var(--surface-subtle);
-    border: 1px solid var(--border-soft);
-    border-radius: 6px;
-  }
-  .kv-card-label {
-    font-size: 11px;
-    font-weight: 600;
-    color: var(--text-muted);
-    margin-bottom: 2px;
-  }
-  .kv-card-value {
-    font-family: var(--font-mono);
-    font-size: 13px;
-    font-weight: 600;
-    color: var(--text);
-    word-break: break-word;
-  }
-  .tool-call-card {
-    border: 1px solid var(--border);
-    border-radius: 6px;
-    overflow: hidden;
-    margin-bottom: 10px;
-  }
-  .tool-call-head {
-    padding: 6px 12px;
-    background: var(--surface-low);
-    border-bottom: 1px solid var(--border-soft);
-    font-family: var(--font-mono);
-    font-size: 12px;
-    font-weight: 600;
-  }
   #embedded-run-data { display: none; }
 {% endblock %}
 
@@ -401,25 +363,6 @@
     return parts.join("\n").toLowerCase();
   }
 
-  function kvCard(label, value) {
-    var card = el("div", "kv-card");
-    card.appendChild(el("div", "kv-card-label", label));
-    card.appendChild(el("div", "kv-card-value", value));
-    return card;
-  }
-
-  function fmtNum(val, suffix, digits) {
-    if (val === null || val === undefined) {
-      return "-";
-    }
-    var num = Number(val);
-    if (isNaN(num)) {
-      return "-";
-    }
-    var formatted = digits !== undefined ? num.toFixed(digits) : num.toLocaleString();
-    return suffix ? formatted + suffix : formatted;
-  }
-
   function buildDrawerRow(_row, index) {
     var entry = samples[index];
     var frame = createDrawerFrame(index, 7);
@@ -435,10 +378,6 @@
     var grade = entry.grade || null;
     var toolCalls = Array.isArray(exec.tool_calls) ? exec.tool_calls : [];
     var hasError = exec.error !== null && exec.error !== undefined;
-    var totalTokens = (exec.input_tokens !== null && exec.input_tokens !== undefined) ||
-      (exec.output_tokens !== null && exec.output_tokens !== undefined)
-      ? (exec.input_tokens || 0) + (exec.output_tokens || 0)
-      : null;
 
     var tabs = [
       { id: "output", label: "Output & Evidence" },
@@ -543,47 +482,13 @@
 
     // Tab 3: Tool Calls
     var toolsPanel = createDrawerPanel(idPrefix, "tools", false);
-    if (toolCalls.length === 0) {
-      toolsPanel.appendChild(el("div", "empty-state", "No tool calls recorded for this sample."));
-    } else {
-      toolCalls.forEach(function (call, idx) {
-        var card = el("div", "tool-call-card");
-        var callName = (call && (call.name || call.tool || call.function)) ? String(call.name || call.tool || call.function) : "tool_call";
-        card.appendChild(el("div", "tool-call-head", "#" + (idx + 1) + " " + callName));
-        var body = el("pre", "code-box", safeStringify(call));
-        body.setAttribute("tabindex", "0");
-        body.setAttribute("role", "region");
-        body.setAttribute("aria-label", "Tool call #" + (idx + 1) + " " + callName);
-        body.style.border = "none";
-        body.style.borderRadius = "0";
-        card.appendChild(body);
-        toolsPanel.appendChild(card);
-      });
-    }
+    renderToolCallCards(toolsPanel, toolCalls, "No tool calls recorded for this sample.");
     panels.tools = toolsPanel;
     shell.appendChild(toolsPanel);
 
     // Tab 4: Telemetry
     var telPanel = createDrawerPanel(idPrefix, "telemetry", false);
-    var telGrid = el("div", "kv-grid");
-    telGrid.appendChild(kvCard("Execution Status", exec.status || "-"));
-    telGrid.appendChild(kvCard("Attempt", String(exec.attempt || 1)));
-    telGrid.appendChild(kvCard("Latency (ms)", fmtNum(exec.latency_ms, " ms")));
-    telGrid.appendChild(kvCard("Input Tokens", fmtNum(exec.input_tokens)));
-    telGrid.appendChild(kvCard("Output Tokens", fmtNum(exec.output_tokens)));
-    telGrid.appendChild(kvCard("Total Tokens", fmtNum(totalTokens)));
-    telGrid.appendChild(kvCard("Cost (USD)", exec.cost_usd !== null && exec.cost_usd !== undefined ? "$" + Number(exec.cost_usd).toFixed(6) : "-"));
-    telGrid.appendChild(kvCard("Model Name", exec.model_name || "-"));
-    telGrid.appendChild(kvCard("Target Fingerprint", exec.target_fingerprint || "-"));
-    telGrid.appendChild(kvCard("Started At", exec.started_at || "-"));
-    telGrid.appendChild(kvCard("Finished At", exec.finished_at || "-"));
-    telPanel.appendChild(telGrid);
-    if (exec.trace_refs && exec.trace_refs.length > 0) {
-      var traceWrap = el("div");
-      traceWrap.style.marginTop = "12px";
-      traceWrap.appendChild(codeBlock("Trace References", "", exec.trace_refs.join("\n"), false));
-      telPanel.appendChild(traceWrap);
-    }
+    renderTelemetryGrid(telPanel, exec, { includeExtended: true });
     panels.telemetry = telPanel;
     shell.appendChild(telPanel);
 
