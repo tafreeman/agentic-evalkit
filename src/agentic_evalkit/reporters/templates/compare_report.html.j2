@@ -297,21 +297,19 @@
     [lEntry, rEntry].forEach(function (entry) {
       if (!entry) { return; }
       if (entry.sample) {
-        parts.push(safeStringify(entry.sample.input));
-        if (entry.sample.reference) { parts.push(entry.sample.reference); }
+        parts.push(compactStringify(entry.sample.input));
+        if (entry.sample.reference) { parts.push(compactStringify(entry.sample.reference)); }
       }
       if (entry.execution) {
-        parts.push(safeStringify(entry.execution.output));
-        if (entry.execution.error) { parts.push(safeStringify(entry.execution.error)); }
+        parts.push(compactStringify(entry.execution.output));
+        if (entry.execution.error) { parts.push(compactStringify(entry.execution.error)); }
       }
       if (entry.grade && entry.grade.evidence) {
-        parts.push(safeStringify(entry.grade.evidence));
+        parts.push(compactStringify(entry.grade.evidence));
       }
     });
     return parts.join("\n").toLowerCase();
   }
-
-  var searchCache = rows.map(buildHaystack);
 
   function sidePane(sideLabel, runId, entry, sectionBuilder) {
     var pane = el("div", "pane-stack");
@@ -472,7 +470,9 @@
     searchInput: document.getElementById("diff-search"),
     sortSelect: document.getElementById("diff-sort"),
     countUnit: "entries",
-    searchCache: searchCache,
+    buildSearchHaystack: function (row) {
+      return buildHaystack(row);
+    },
     buildDrawerRow: buildDrawerRow,
     compareRows: compareRows,
     matchesFilter: function (row, activeFilter) {

@@ -47,22 +47,11 @@ def _outcome(sample: SampleResult) -> str:
     return str(sample.execution.status.value)
 
 
-def _evidence_json(sample: SampleResult) -> str:
-    evidence: dict[str, JsonValue] = sample.grade.evidence if sample.grade is not None else {}
-    return json.dumps(evidence, sort_keys=True, indent=2, ensure_ascii=False)
-
-
 def _output_text(sample: SampleResult) -> str:
     output = sample.execution.output
     if output is None:
         return "-"
     return json.dumps(output, sort_keys=True, ensure_ascii=False)
-
-
-def _optional_json(value: object | None) -> str | None:
-    if value is None:
-        return None
-    return json.dumps(value, sort_keys=True, ensure_ascii=False)
 
 
 def _preview_text(text: str, *, limit: int = _PREVIEW_LIMIT) -> str:
@@ -80,8 +69,6 @@ def _total_tokens(sample: SampleResult) -> int | None:
 
 
 def _sample_row(sample: SampleResult) -> dict[str, object]:
-    output_text = _output_text(sample)
-    prompt_text = json.dumps(sample.sample.input, sort_keys=True, ensure_ascii=False)
     return {
         "sample_id": sample.sample.sample_id,
         "attempt": sample.execution.attempt,
@@ -95,12 +82,7 @@ def _sample_row(sample: SampleResult) -> dict[str, object]:
         "cost_usd": sample.execution.cost_usd,
         "tool_calls_count": len(sample.execution.tool_calls),
         "has_error": sample.execution.error is not None,
-        "prompt_text": prompt_text,
-        "reference": sample.sample.reference,
-        "output_text": output_text,
-        "output_preview": _preview_text(output_text),
-        "evidence_json": _evidence_json(sample),
-        "error_json": _optional_json(sample.execution.error),
+        "output_preview": _preview_text(_output_text(sample)),
     }
 
 
