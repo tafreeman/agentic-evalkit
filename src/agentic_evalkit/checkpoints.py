@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, Any, TypeVar
 from uuid import uuid4
 
 from agentic_evalkit.errors import DatasetIntegrityError, ManifestValidationError
-from agentic_evalkit.models import SampleResult
+from agentic_evalkit.models import SampleResult, is_operational_error
 from agentic_evalkit.redaction import DEFAULT_REDACTION_POLICY
 from agentic_evalkit.redaction.scrub import CompiledRedactionPolicy, redact_sample
 
@@ -201,11 +201,17 @@ class _CheckpointWorker:
 
 class RunCheckpoint:
     def __init__(
-        self, directory: Path, *, resume: bool = False, retry_interrupted: bool = False
+        self,
+        directory: Path,
+        *,
+        resume: bool = False,
+        retry_interrupted: bool = False,
+        retry_errors: bool = False,
     ) -> None:
         self.directory = directory
         self.resume = resume
         self.retry_interrupted = retry_interrupted
+        self.retry_errors = retry_errors
         self.run_id = str(uuid4())
         self.started_at = datetime.now(UTC)
         self._lock = ProcessLock(directory / ".checkpoint.lock")
@@ -237,6 +243,8 @@ class RunCheckpoint:
         return await asyncio.wrap_future(future, loop=asyncio.get_running_loop())
 
     def __enter__(self) -> RunCheckpoint:
+        if self.retry_errors and not self.resume:
+            raise ManifestValidationError(message="--retry-errors requires --resume")
         self._lock.__enter__()
         try:
             path = self.directory / "checkpoint.sqlite3"
@@ -314,9 +322,25 @@ class RunCheckpoint:
                         "resume with --retry-interrupted only after checking target isolation"
                     )
                 )
+            retryable_keys: list[tuple[str, int]] = []
+            if self.retry_errors:
+                rows = conn.execute(
+                    "SELECT sample_id, attempt, payload, checksum "
+                    "FROM attempts WHERE status='completed'"
+                )
+                for sample_id, attempt, payload, checksum in rows:
+                    result = self._load_completed_row(sample_id, attempt, payload, checksum)
+                    if is_operational_error(result):
+                        retryable_keys.append((sample_id, attempt))
             with conn:
                 conn.execute("INSERT OR IGNORE INTO metadata VALUES ('identity', ?)", (identity,))
                 conn.execute("UPDATE attempts SET status='pending' WHERE status='running'")
+                if retryable_keys:
+                    conn.executemany(
+                        "UPDATE attempts SET status='pending', payload=NULL, checksum=NULL "
+                        "WHERE sample_id=? AND attempt=? AND status='completed'",
+                        retryable_keys,
+                    )
             self._begun = True
 
         return _run
@@ -332,18 +356,26 @@ class RunCheckpoint:
         await self._call_async(self._begin_op(manifest, dataset, samples))
 
     @staticmethod
-    def _completed_op(conn: sqlite3.Connection) -> dict[tuple[str, int], SampleResult]:
+    def _load_completed_row(
+        sample_id: str, attempt: int, payload: str, checksum: str
+    ) -> SampleResult:
+        if digest(payload) != checksum:
+            raise DatasetIntegrityError(message="checkpoint result checksum mismatch")
+        result = SampleResult.model_validate_json(payload)
+        if result.sample.sample_id != sample_id or result.execution.attempt != attempt:
+            raise DatasetIntegrityError(message="checkpoint result identity mismatch")
+        return result
+
+    @classmethod
+    def _completed_op(cls, conn: sqlite3.Connection) -> dict[tuple[str, int], SampleResult]:
         results: dict[tuple[str, int], SampleResult] = {}
         rows = conn.execute(
             "SELECT sample_id, attempt, payload, checksum FROM attempts WHERE status='completed'"
         )
         for sample_id, attempt, payload, checksum in rows:
-            if digest(payload) != checksum:
-                raise DatasetIntegrityError(message="checkpoint result checksum mismatch")
-            result = SampleResult.model_validate_json(payload)
-            if result.sample.sample_id != sample_id or result.execution.attempt != attempt:
-                raise DatasetIntegrityError(message="checkpoint result identity mismatch")
-            results[sample_id, attempt] = result
+            results[sample_id, attempt] = cls._load_completed_row(
+                sample_id, attempt, payload, checksum
+            )
         return results
 
     def completed(self) -> dict[tuple[str, int], SampleResult]:

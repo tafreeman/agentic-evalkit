@@ -213,6 +213,10 @@ Options:
   stops with exit code 2, because your system may already have acted on it.
 - `--retry-interrupted`: with `--resume`, run the cut-off attempts again. Use it
   only after you check that repeating them is safe.
+- `--retry-errors`: with `--checkpoint-dir` and `--resume`, re-run attempts that
+  ended in an operational error or timeout while keeping definitive grades
+  (`PASS`, `FAIL`, `PARTIAL`, `ABSTAIN`, `UNAVAILABLE`). May be combined with
+  `--retry-interrupted`.
 - `--cost-limit <usd>`, `--token-limit <n>`, `--time-limit <seconds>`: stop
   starting attempts once the run reaches this total.
 - `--fail-on-error <n>`: stop once `n` attempts have hit an execution or grader

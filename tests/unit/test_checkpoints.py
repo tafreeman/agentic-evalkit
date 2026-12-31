@@ -217,3 +217,163 @@ def test_checkpoint_closes_writer_thread_cleanly_on_exit(tmp_path: Path) -> None
         _ = store.connection
     with pytest.raises(RuntimeError, match="context manager"):
         store.completed()
+
+
+def _sample_with_id(sample_id: str) -> EvalSample:
+    return EvalSample(
+        sample_id=sample_id,
+        input={"question": sample_id},
+        source_digest=f"sha256:{sample_id}",
+        adapter="mapped",
+    )
+
+
+def _sample_result(
+    sample_id: str,
+    *,
+    exec_status: ExecutionStatus = ExecutionStatus.COMPLETED,
+    grade_status: GradeStatus | None = None,
+) -> SampleResult:
+    now = datetime.now(UTC)
+    grade = (
+        GradeResult(
+            sample_id=sample_id,
+            grader="exact",
+            status=grade_status,
+            score=1.0 if grade_status is GradeStatus.PASS else 0.0,
+            created_at=now,
+        )
+        if grade_status is not None
+        else None
+    )
+    return SampleResult(
+        sample=_sample_with_id(sample_id),
+        execution=NormalizedExecutionResult(
+            sample_id=sample_id,
+            attempt=1,
+            status=exec_status,
+            started_at=now,
+            finished_at=now,
+            output={"answer": "ok"} if exec_status is ExecutionStatus.COMPLETED else None,
+        ),
+        grade=grade,
+    )
+
+
+def test_retry_errors_resets_only_operational_errors_and_increments_executions(
+    tmp_path: Path,
+) -> None:
+    cases = (
+        ("pass", ExecutionStatus.COMPLETED, GradeStatus.PASS),
+        ("fail", ExecutionStatus.COMPLETED, GradeStatus.FAIL),
+        ("partial", ExecutionStatus.COMPLETED, GradeStatus.PARTIAL),
+        ("abstain", ExecutionStatus.COMPLETED, GradeStatus.ABSTAIN),
+        ("unavailable", ExecutionStatus.COMPLETED, GradeStatus.UNAVAILABLE),
+        ("exec_error", ExecutionStatus.ERROR, None),
+        ("exec_failed", ExecutionStatus.FAILED, None),
+        ("exec_timeout", ExecutionStatus.TIMEOUT, None),
+        ("exec_cancelled", ExecutionStatus.CANCELLED, None),
+        ("grade_error", ExecutionStatus.COMPLETED, GradeStatus.ERROR),
+    )
+    samples = tuple(_sample_with_id(name) for name, _, _ in cases)
+    dataset = ResolvedDataset(dataset_id="data", revision="sha256:data")
+
+    with RunCheckpoint(tmp_path) as store:
+        store.begin(_manifest(), dataset, samples)
+        for name, exec_status, grade_status in cases:
+            store.start(name, 1)
+            store.save(_sample_result(name, exec_status=exec_status, grade_status=grade_status))
+
+    # Plain --resume preserves all saved attempts without resetting operational errors.
+    with RunCheckpoint(tmp_path, resume=True) as store:
+        store.begin(_manifest(), dataset, samples)
+        assert len(store.completed()) == len(cases)
+
+    # --resume --retry-errors resets only operational-error attempts and keeps definitive grades.
+    with RunCheckpoint(tmp_path, resume=True, retry_errors=True) as store:
+        store.begin(_manifest(), dataset, samples)
+        completed = store.completed()
+        assert set(completed) == {
+            ("pass", 1),
+            ("fail", 1),
+            ("partial", 1),
+            ("abstain", 1),
+            ("unavailable", 1),
+        }
+        row = store.connection.execute(
+            "SELECT status, payload, checksum, executions FROM attempts "
+            "WHERE sample_id='exec_error'"
+        ).fetchone()
+        assert row == ("pending", None, None, 1)
+
+        # Re-starting a reset attempt increments executions from 1 to 2.
+        store.start("exec_error", 1)
+        store.save(_sample_result("exec_error", grade_status=GradeStatus.PASS))
+        after = store.connection.execute(
+            "SELECT status, executions FROM attempts WHERE sample_id='exec_error'"
+        ).fetchone()
+        assert after == ("completed", 2)
+
+
+def test_retry_errors_requires_resume(tmp_path: Path) -> None:
+    with (
+        pytest.raises(ManifestValidationError, match="requires --resume"),
+        RunCheckpoint(tmp_path, retry_errors=True),
+    ):
+        pass
+
+
+def test_retry_errors_preserves_provenance_verification(tmp_path: Path) -> None:
+    with RunCheckpoint(tmp_path) as store:
+        _begin(store)
+        store.start("case", 1)
+        store.save(_sample_result("case", exec_status=ExecutionStatus.ERROR))
+
+    with (
+        RunCheckpoint(tmp_path, resume=True, retry_errors=True) as store,
+        pytest.raises(DatasetIntegrityError),
+    ):
+        _begin(store, _manifest().model_copy(update={"grader": "different"}))
+
+    # Row must remain untouched after provenance rejection.
+    with RunCheckpoint(tmp_path, resume=True) as store:
+        _begin(store)
+        assert ("case", 1) in store.completed()
+
+
+def test_retry_errors_combines_with_retry_interrupted(tmp_path: Path) -> None:
+    samples = (_sample_with_id("ok"), _sample_with_id("err"), _sample_with_id("crashed"))
+    dataset = ResolvedDataset(dataset_id="data", revision="sha256:data")
+
+    with RunCheckpoint(tmp_path) as store:
+        store.begin(_manifest(), dataset, samples)
+        store.start("ok", 1)
+        store.save(_sample_result("ok", grade_status=GradeStatus.PASS))
+        store.start("err", 1)
+        store.save(_sample_result("err", exec_status=ExecutionStatus.TIMEOUT))
+        store.start("crashed", 1)
+
+    # retry_errors alone must still reject interrupted (running) attempts.
+    with (
+        RunCheckpoint(tmp_path, resume=True, retry_errors=True) as store,
+        pytest.raises(ManifestValidationError, match="interrupted"),
+    ):
+        store.begin(_manifest(), dataset, samples)
+
+    # Combining retry_errors and retry_interrupted resets both while preserving ok.
+    with RunCheckpoint(tmp_path, resume=True, retry_interrupted=True, retry_errors=True) as store:
+        store.begin(_manifest(), dataset, samples)
+        assert set(store.completed()) == {("ok", 1)}
+
+
+def test_retry_errors_detects_checksum_corruption_during_begin(tmp_path: Path) -> None:
+    with RunCheckpoint(tmp_path) as store:
+        _begin(store)
+        store.start("case", 1)
+        store.save(_result())
+
+    with RunCheckpoint(tmp_path, resume=True, retry_errors=True) as store:
+        store.connection.execute("UPDATE attempts SET payload='{}' WHERE sample_id='case'")
+        store.connection.commit()
+        with pytest.raises(DatasetIntegrityError, match="checksum"):
+            _begin(store)

@@ -40,6 +40,7 @@ from agentic_evalkit.models.runs import (
     RunSummary,
     SampleResult,
     SamplingPolicy,
+    is_operational_error,
 )
 from agentic_evalkit.models.samples import EvalSample, GraderSpec
 
@@ -74,5 +75,6 @@ __all__ = [
     "SearchHit",
     "SearchPage",
     "SourceRecord",
+    "is_operational_error",
     "is_output_spill_error_record",
 ]

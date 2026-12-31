@@ -8,8 +8,8 @@ from pydantic import Field, JsonValue, field_validator, model_validator
 
 from agentic_evalkit.models.base import FrozenModel
 from agentic_evalkit.models.datasets import ContaminationMetadata, DatasetRef, ResolvedDataset
-from agentic_evalkit.models.execution import NormalizedExecutionResult
-from agentic_evalkit.models.grades import GradeResult
+from agentic_evalkit.models.execution import ExecutionStatus, NormalizedExecutionResult
+from agentic_evalkit.models.grades import GradeResult, GradeStatus
 from agentic_evalkit.models.samples import EvalSample
 
 
@@ -222,6 +222,18 @@ class SampleResult(FrozenModel):
     sample: EvalSample
     execution: NormalizedExecutionResult
     grade: GradeResult | None = None
+
+
+def is_operational_error(result: SampleResult) -> bool:
+    """Return whether ``result`` ended in an operational execution or grader error."""
+    if result.execution.status in (
+        ExecutionStatus.ERROR,
+        ExecutionStatus.FAILED,
+        ExecutionStatus.TIMEOUT,
+        ExecutionStatus.CANCELLED,
+    ):
+        return True
+    return result.grade is not None and result.grade.status is GradeStatus.ERROR
 
 
 class RunSummary(FrozenModel):
