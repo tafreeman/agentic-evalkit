@@ -10,57 +10,41 @@ network call, while production code can pass in a client that is already
 set up with connection pooling, proxy settings, and TLS/certificate
 configuration -- none of which this class needs to know about.
 
-If a request fails to connect, or the server responds with status 429
-(rate limited) or 502/503/504 (typically transient server-side errors),
-it is retried automatically, up to a limited number of times, waiting
-longer between each attempt ("exponential backoff", capped so the wait
-never grows unbounded). If the server tells us how long to wait via a
-``Retry-After`` header, that is honored instead of our own calculated
-wait. Other 4xx responses (for example, a malformed request) mean
-something is wrong with the request itself rather than a temporary
-glitch, so they are never retried.
-
-Any header that could carry credentials (``Authorization``,
-``Proxy-Authorization``) is blanked out -- "redacted" -- before it is
-stored or shown anywhere, so secrets never end up in saved logs or
-reports.
+Retry, timeout, and header-redaction behavior are shared with the built-in
+provider targets via :mod:`agentic_evalkit.targets._http_common`.
 """
 
-import asyncio
 import hashlib
-import random
-from collections.abc import Awaitable, Callable, Mapping
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Final
 
 import httpx
 
 from agentic_evalkit.models import EvalSample, ExecutionStatus, NormalizedExecutionResult
-from agentic_evalkit.targets._errors import build_target_error_result
+from agentic_evalkit.targets._http_common import (
+    DEFAULT_BASE_DELAY_SECONDS,
+    DEFAULT_MAX_DELAY_SECONDS,
+    DEFAULT_MAX_RETRIES,
+    DEFAULT_RETRYABLE_STATUS_CODES,
+    HeaderProvider,
+    SleepFn,
+    build_http_error_result,
+    default_sleep,
+    post_json_with_retries,
+    redact_headers,
+)
 
 if TYPE_CHECKING:
     from pydantic import JsonValue
 
 _PROTOCOL_VERSION: Final[str] = "1"
-_RETRYABLE_STATUS_CODES: Final[frozenset[int]] = frozenset({429, 502, 503, 504})
-_REDACTED_HEADER_NAMES: Final[frozenset[str]] = frozenset({"authorization", "proxy-authorization"})
-_DEFAULT_MAX_RETRIES: Final[int] = 3
-_DEFAULT_BASE_DELAY_SECONDS: Final[float] = 0.1
-_DEFAULT_MAX_DELAY_SECONDS: Final[float] = 5.0
+_RETRYABLE_STATUS_CODES: Final[frozenset[int]] = DEFAULT_RETRYABLE_STATUS_CODES
+_DEFAULT_MAX_RETRIES: Final[int] = DEFAULT_MAX_RETRIES
+_DEFAULT_BASE_DELAY_SECONDS: Final[float] = DEFAULT_BASE_DELAY_SECONDS
+_DEFAULT_MAX_DELAY_SECONDS: Final[float] = DEFAULT_MAX_DELAY_SECONDS
 
-HeaderProvider = Callable[[], Mapping[str, str]]
-SleepFn = Callable[[float], Awaitable[None]]
-
-
-async def _default_sleep(seconds: float) -> None:
-    await asyncio.sleep(seconds)
-
-
-def _redact_headers(headers: Mapping[str, str]) -> dict[str, str]:
-    return {
-        key: ("***redacted***" if key.lower() in _REDACTED_HEADER_NAMES else value)
-        for key, value in headers.items()
-    }
+_default_sleep = default_sleep
+_redact_headers = redact_headers
 
 
 def _fingerprint(name: str, url: str) -> str:
@@ -102,119 +86,45 @@ class HttpTarget:
         trace_id: str | None = None,
     ) -> NormalizedExecutionResult:
         started_at = datetime.now(UTC)
-        try:
-            async with asyncio.timeout(timeout_seconds):
-                return await self._execute_with_retries(
-                    sample, attempt=attempt, trace_id=trace_id, started_at=started_at
-                )
-        except TimeoutError:
+        outcome = await post_json_with_retries(
+            client=self._client,
+            url=self._url,
+            payload={
+                "schema_version": _PROTOCOL_VERSION,
+                "sample_id": sample.sample_id,
+                "input": sample.input,
+                "attempt": attempt,
+                "trace_id": trace_id,
+            },
+            headers=self._headers,
+            timeout_seconds=timeout_seconds,
+            timeout_label=f"http target {self._name!r}",
+            max_retries=self._max_retries,
+            base_delay_seconds=self._base_delay_seconds,
+            max_delay_seconds=self._max_delay_seconds,
+            retryable_status_codes=_RETRYABLE_STATUS_CODES,
+            sleep=self._sleep,
+        )
+        if outcome.response is None:
             return self._error_result(
                 sample,
                 attempt=attempt,
-                status=ExecutionStatus.TIMEOUT,
+                status=outcome.status or ExecutionStatus.ERROR,
                 started_at=started_at,
-                error_type="TimeoutError",
-                message=f"http target {self._name!r} exceeded {timeout_seconds}s timeout",
+                error_type=outcome.error_type or "UnknownError",
+                message=outcome.error_message or "HTTP request failed",
+                request_headers=(
+                    None if outcome.status is ExecutionStatus.TIMEOUT else outcome.request_headers
+                ),
+                response_status=outcome.response_status,
             )
 
-    async def _execute_with_retries(
-        self,
-        sample: EvalSample,
-        *,
-        attempt: int,
-        trace_id: str | None,
-        started_at: datetime,
-    ) -> NormalizedExecutionResult:
-        request_headers = _redact_headers(dict(self._headers())) if self._headers else {}
-        last_error: dict[str, JsonValue] = {
-            "type": "UnknownError",
-            "message": "no request attempt was made",
-        }
-        for retry_index in range(self._max_retries + 1):
-            try:
-                raw_headers = dict(self._headers()) if self._headers else {}
-                response = await self._client.post(
-                    self._url,
-                    json={
-                        "schema_version": _PROTOCOL_VERSION,
-                        "sample_id": sample.sample_id,
-                        "input": sample.input,
-                        "attempt": attempt,
-                        "trace_id": trace_id,
-                    },
-                    headers=raw_headers,
-                )
-            except httpx.TransportError as exc:
-                last_error = {"type": type(exc).__name__, "message": str(exc)}
-                if retry_index < self._max_retries:
-                    await self._backoff(retry_index, retry_after=None)
-                    continue
-                return self._error_result(
-                    sample,
-                    attempt=attempt,
-                    status=ExecutionStatus.ERROR,
-                    started_at=started_at,
-                    error_type=last_error["type"],  # type: ignore[arg-type]
-                    message=str(last_error["message"]),
-                    request_headers=request_headers,
-                )
-
-            if response.status_code in _RETRYABLE_STATUS_CODES:
-                last_error = {
-                    "type": "RetryableHttpStatus",
-                    "message": f"received retryable status {response.status_code}",
-                }
-                if retry_index < self._max_retries:
-                    await self._backoff(retry_index, retry_after=self._retry_after(response))
-                    continue
-                return self._error_result(
-                    sample,
-                    attempt=attempt,
-                    status=ExecutionStatus.ERROR,
-                    started_at=started_at,
-                    error_type=last_error["type"],  # type: ignore[arg-type]
-                    message=str(last_error["message"]),
-                    request_headers=request_headers,
-                    response_status=response.status_code,
-                )
-
-            if response.status_code >= 400:
-                # Any other 4xx or 5xx status -- one that is not in the
-                # retryable set handled above -- is treated as a permanent
-                # failure: it is never retried, and this attempt fails
-                # immediately.
-                return self._error_result(
-                    sample,
-                    attempt=attempt,
-                    status=ExecutionStatus.ERROR,
-                    started_at=started_at,
-                    error_type="HttpStatusError",
-                    message=f"received non-retryable status {response.status_code}",
-                    request_headers=request_headers,
-                    response_status=response.status_code,
-                )
-
-            return self._parse_response(
-                sample,
-                attempt=attempt,
-                started_at=started_at,
-                response=response,
-                request_headers=request_headers,
-            )
-
-        # This line is never actually reached: every branch inside the
-        # loop above returns before the loop can run out of retries. It
-        # is here only because mypy --strict requires every code path to
-        # explicitly return a value, and it cannot prove on its own that
-        # the loop always returns early.
-        return self._error_result(
+        return self._parse_response(
             sample,
             attempt=attempt,
-            status=ExecutionStatus.ERROR,
             started_at=started_at,
-            error_type=str(last_error["type"]),
-            message=str(last_error["message"]),
-            request_headers=request_headers,
+            response=outcome.response,
+            request_headers=outcome.request_headers,
         )
 
     def _parse_response(
@@ -308,12 +218,7 @@ class HttpTarget:
         request_headers: dict[str, str] | None = None,
         response_status: int | None = None,
     ) -> NormalizedExecutionResult:
-        environment_metadata: dict[str, JsonValue] = {}
-        if request_headers is not None:
-            environment_metadata["request_headers"] = dict(request_headers)
-        if response_status is not None:
-            environment_metadata["response_status"] = response_status
-        return build_target_error_result(
+        return build_http_error_result(
             sample,
             attempt=attempt,
             status=status,
@@ -321,24 +226,6 @@ class HttpTarget:
             error_type=error_type,
             message=message,
             target_fingerprint=self._fingerprint,
-            environment_metadata=environment_metadata,
+            request_headers=request_headers,
+            response_status=response_status,
         )
-
-    @staticmethod
-    def _retry_after(response: httpx.Response) -> float | None:
-        header_value = response.headers.get("Retry-After")
-        if header_value is None:
-            return None
-        try:
-            return max(0.0, float(header_value))
-        except ValueError:
-            return None
-
-    async def _backoff(self, retry_index: int, *, retry_after: float | None) -> None:
-        if retry_after is not None:
-            await self._sleep(retry_after)
-            return
-        exponential = self._base_delay_seconds * (2**retry_index)
-        capped = min(exponential, self._max_delay_seconds)
-        jittered = capped * (0.5 + random.random() / 2)  # noqa: S311 -- backoff jitter, not security-sensitive
-        await self._sleep(jittered)

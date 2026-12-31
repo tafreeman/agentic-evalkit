@@ -33,7 +33,7 @@ from pathlib import Path
 from typing import Annotated, Literal
 
 import yaml
-from pydantic import Field, TypeAdapter, ValidationError
+from pydantic import Field, TypeAdapter, ValidationError, model_validator
 from pydantic import JsonValue as ModelJsonValue
 
 from agentic_evalkit.errors import JsonValue as ErrorContextValue
@@ -64,11 +64,13 @@ from agentic_evalkit.models.field_map import FieldMapConfig
 ErrorContext = dict[str, ErrorContextValue]
 
 __all__ = [
+    "AnthropicTargetConfig",
     "CallableTargetConfig",
     "CliTarget",
     "ComponentFactoryConfig",
     "HttpTargetConfig",
     "ManifestDocument",
+    "OpenAiTargetConfig",
     "SubprocessTargetConfig",
     "dump_manifest",
     "load_manifest",
@@ -104,6 +106,73 @@ class HttpTargetConfig(FrozenModel):
     credential_hook: str | None = None
 
 
+def _validate_provider_fields(
+    *,
+    prompt_field: str | None,
+    prompt_template: str | None,
+) -> None:
+    if prompt_field is not None and prompt_template is not None:
+        raise ValueError("choose either prompt_field or prompt_template, not both")
+
+
+class OpenAiTargetConfig(FrozenModel):
+    """OpenAI or OpenAI-compatible ``/v1/chat/completions`` target configuration.
+
+    ``credential_hook`` names an environment variable read at run time (never a
+    literal API key). Leaving ``base_url`` unset targets ``https://api.openai.com``.
+    """
+
+    kind: Literal["openai"] = "openai"
+    model: str = Field(min_length=1)
+    base_url: str | None = Field(default=None, min_length=1)
+    credential_hook: str | None = Field(default=None, min_length=1)
+    system_prompt: str | None = None
+    prompt_field: str | None = Field(default=None, min_length=1)
+    prompt_template: str | None = Field(default=None, min_length=1)
+    output_key: str = Field(default="answer", min_length=1)
+    temperature: float | None = Field(default=None, ge=0.0, allow_inf_nan=False)
+    max_tokens: int | None = Field(default=None, ge=1)
+    top_p: float | None = Field(default=None, ge=0.0, le=1.0, allow_inf_nan=False)
+    seed: int | None = None
+
+    @model_validator(mode="after")
+    def _validate_fields(self) -> OpenAiTargetConfig:
+        _validate_provider_fields(
+            prompt_field=self.prompt_field,
+            prompt_template=self.prompt_template,
+        )
+        return self
+
+
+class AnthropicTargetConfig(FrozenModel):
+    """Anthropic ``/v1/messages`` target configuration.
+
+    ``credential_hook`` names an environment variable read at run time (never a
+    literal API key). Leaving ``base_url`` unset targets ``https://api.anthropic.com``.
+    """
+
+    kind: Literal["anthropic"] = "anthropic"
+    model: str = Field(min_length=1)
+    base_url: str | None = Field(default=None, min_length=1)
+    credential_hook: str | None = Field(default=None, min_length=1)
+    system_prompt: str | None = None
+    prompt_field: str | None = Field(default=None, min_length=1)
+    prompt_template: str | None = Field(default=None, min_length=1)
+    output_key: str = Field(default="answer", min_length=1)
+    temperature: float | None = Field(default=None, ge=0.0, allow_inf_nan=False)
+    max_tokens: int = Field(default=1024, ge=1)
+    top_p: float | None = Field(default=None, ge=0.0, le=1.0, allow_inf_nan=False)
+    anthropic_version: str = Field(default="2023-06-01", min_length=1)
+
+    @model_validator(mode="after")
+    def _validate_fields(self) -> AnthropicTargetConfig:
+        _validate_provider_fields(
+            prompt_field=self.prompt_field,
+            prompt_template=self.prompt_template,
+        )
+        return self
+
+
 class ComponentFactoryConfig(FrozenModel):
     """One explicitly selected local Python factory, never plugin discovery."""
 
@@ -114,22 +183,19 @@ class ComponentFactoryConfig(FrozenModel):
 
 #: The type of every kind of target configuration the CLI knows how to
 #: build, combined into one. Pydantic uses the ``kind`` field to decide
-#: which of the three shapes (``callable``, ``subprocess``, or ``http``) a
-#: given ``target`` block is supposed to be, *before* trying to validate it
-#: against any of them (this technique is called "discriminating" on the
-#: ``kind`` field). The alternative -- trying all three shapes in turn and
-#: seeing which one fits -- would mean a mistake in, say, an ``http`` block
-#: reports a confusing "none of these three shapes matched" error, instead
-#: of pointing at the specific field that's actually wrong in the ``http``
-#: shape the author clearly intended.
-CliTarget = Annotated[
-    CallableTargetConfig | SubprocessTargetConfig | HttpTargetConfig,
-    Field(discriminator="kind"),
-]
+#: which shape (``callable``, ``subprocess``, ``http``, ``openai``, or
+#: ``anthropic``) a given ``target`` block is supposed to be, *before* trying
+#: to validate it against any of them.
+_CliTargetUnion = (
+    CallableTargetConfig
+    | SubprocessTargetConfig
+    | HttpTargetConfig
+    | OpenAiTargetConfig
+    | AnthropicTargetConfig
+)
+CliTarget = Annotated[_CliTargetUnion, Field(discriminator="kind")]
 
-_CLI_TARGET_ADAPTER: TypeAdapter[
-    CallableTargetConfig | SubprocessTargetConfig | HttpTargetConfig
-] = TypeAdapter(CliTarget)
+_CLI_TARGET_ADAPTER: TypeAdapter[_CliTargetUnion] = TypeAdapter(CliTarget)
 
 
 class _ManifestFile(FrozenModel):
@@ -148,9 +214,7 @@ class _ManifestFile(FrozenModel):
     dataset: DatasetRef
     adapter: str
     grader: str
-    target: CallableTargetConfig | SubprocessTargetConfig | HttpTargetConfig = Field(
-        discriminator="kind"
-    )
+    target: _CliTargetUnion = Field(discriminator="kind")
     revision_policy: str | None = None
     selection: dict[str, ModelJsonValue] = Field(default_factory=dict)
     sampling: dict[str, ModelJsonValue] = Field(default_factory=dict)
@@ -196,9 +260,7 @@ class ManifestDocument(FrozenModel):
     grader_config: AssertionsGraderConfig | None = None
     components: ComponentFactoryConfig | None = None
     limits: RunLimits | None = None
-    target: CallableTargetConfig | SubprocessTargetConfig | HttpTargetConfig = Field(
-        discriminator="kind"
-    )
+    target: _CliTargetUnion = Field(discriminator="kind")
 
 
 def _field_errors(error: ValidationError) -> tuple[ErrorContextValue, ...]:

@@ -95,10 +95,12 @@ from agentic_evalkit.events import (
     SampleStarted,
 )
 from agentic_evalkit.manifest import (
+    AnthropicTargetConfig,
     CallableTargetConfig,
     CliTarget,
     HttpTargetConfig,
     ManifestDocument,
+    OpenAiTargetConfig,
     SubprocessTargetConfig,
     dump_manifest,
     load_manifest,
@@ -810,8 +812,121 @@ def _load_http_target(config: HttpTargetConfig) -> ExecutionTarget:
     return HttpTarget(client=client, url=config.url, name=config.url, headers=headers)
 
 
+def _resolve_provider_token(
+    *,
+    provider: str,
+    credential_hook: str | None,
+    default_env_var: str,
+    base_url: str | None,
+) -> str | None:
+    """Resolve an API key from the environment, failing fast if missing."""
+    env_var = credential_hook or (default_env_var if base_url is None else None)
+    if env_var is None:
+        return None
+    token = os.environ.get(env_var)
+    if not token:
+        if credential_hook is not None:
+            message = (
+                f"{provider} target credential_hook environment variable {env_var!r} "
+                "is not set or empty"
+            )
+        else:
+            message = (
+                f"{provider} target requires credentials: export {default_env_var} "
+                "or set target.credential_hook"
+            )
+        raise ManifestValidationError(
+            message=message,
+            context={
+                "errors": (
+                    {
+                        "path": "target.credential_hook",
+                        "message": f"environment variable {env_var!r} is not set or empty",
+                    },
+                )
+            },
+        )
+    return token
+
+
+def _load_openai_target(config: OpenAiTargetConfig) -> ExecutionTarget:
+    from jinja2 import TemplateError
+
+    from agentic_evalkit.targets.openai import DEFAULT_OPENAI_BASE_URL, OpenAiTarget
+
+    token = _resolve_provider_token(
+        provider="openai",
+        credential_hook=config.credential_hook,
+        default_env_var="OPENAI_API_KEY",
+        base_url=config.base_url,
+    )
+    headers = (lambda: {"Authorization": f"Bearer {token}"}) if token else None
+    client = httpx.AsyncClient(
+        timeout=httpx.Timeout(connect=30.0, read=120.0, write=30.0, pool=30.0)
+    )
+    try:
+        return OpenAiTarget(
+            client=client,
+            model=config.model,
+            name=config.model,
+            base_url=config.base_url or DEFAULT_OPENAI_BASE_URL,
+            headers=headers,
+            system_prompt=config.system_prompt,
+            prompt_field=config.prompt_field,
+            prompt_template=config.prompt_template,
+            output_key=config.output_key,
+            temperature=config.temperature,
+            max_tokens=config.max_tokens,
+            top_p=config.top_p,
+            seed=config.seed,
+        )
+    except (TemplateError, ValueError) as exc:
+        raise ManifestValidationError(
+            message=f"invalid openai target configuration: {exc}",
+            context={"errors": ({"path": "target", "message": str(exc)},)},
+        ) from exc
+
+
+def _load_anthropic_target(config: AnthropicTargetConfig) -> ExecutionTarget:
+    from jinja2 import TemplateError
+
+    from agentic_evalkit.targets.anthropic import DEFAULT_ANTHROPIC_BASE_URL, AnthropicTarget
+
+    token = _resolve_provider_token(
+        provider="anthropic",
+        credential_hook=config.credential_hook,
+        default_env_var="ANTHROPIC_API_KEY",
+        base_url=config.base_url,
+    )
+    headers = (lambda: {"x-api-key": token}) if token else None
+    client = httpx.AsyncClient(
+        timeout=httpx.Timeout(connect=30.0, read=120.0, write=30.0, pool=30.0)
+    )
+    try:
+        return AnthropicTarget(
+            client=client,
+            model=config.model,
+            name=config.model,
+            base_url=config.base_url or DEFAULT_ANTHROPIC_BASE_URL,
+            headers=headers,
+            system_prompt=config.system_prompt,
+            prompt_field=config.prompt_field,
+            prompt_template=config.prompt_template,
+            output_key=config.output_key,
+            temperature=config.temperature,
+            max_tokens=config.max_tokens,
+            top_p=config.top_p,
+            anthropic_version=config.anthropic_version,
+        )
+    except (TemplateError, ValueError) as exc:
+        raise ManifestValidationError(
+            message=f"invalid anthropic target configuration: {exc}",
+            context={"errors": ({"path": "target", "message": str(exc)},)},
+        ) from exc
+
+
 def _build_target(
-    config: CallableTargetConfig | SubprocessTargetConfig | HttpTargetConfig,
+    config: CliTarget,
     *,
     search_dir: Path | None = None,
 ) -> ExecutionTarget:
@@ -819,6 +934,10 @@ def _build_target(
         return _load_callable_target(config, search_dir=search_dir)
     if isinstance(config, SubprocessTargetConfig):
         return _load_subprocess_target(config)
+    if isinstance(config, OpenAiTargetConfig):
+        return _load_openai_target(config)
+    if isinstance(config, AnthropicTargetConfig):
+        return _load_anthropic_target(config)
     return _load_http_target(config)
 
 
@@ -871,7 +990,7 @@ def components_for_document(
 
 def _with_provenance_fingerprints(
     manifest: EvalRunManifest,
-    target_config: CallableTargetConfig | SubprocessTargetConfig | HttpTargetConfig,
+    target_config: CliTarget,
 ) -> EvalRunManifest:
     """Return a copy of ``manifest`` with all three "provenance" fingerprints filled in.
 
