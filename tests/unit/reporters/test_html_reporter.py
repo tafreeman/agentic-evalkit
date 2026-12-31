@@ -361,3 +361,60 @@ def test_html_templates_extend_shared_base_template() -> None:
         assert "function formatOutputText(" not in source
         assert "function codeBlock(" not in source
         assert "function parseNumeric(" not in source
+
+
+def test_html_report_includes_aria_tabs_and_focusable_scroll_regions(
+    tmp_path: Path, pass_error_timeout_and_provenance_run: EvalRunResult
+) -> None:
+    content = (
+        HtmlReporter()
+        .write(pass_error_timeout_and_provenance_run, tmp_path / "run.html", generated_at="fixed")
+        .read_text(encoding="utf-8")
+    )
+
+    assert (
+        '<div class="table-scroll" tabindex="0" role="region" '
+        'aria-label="Evaluation samples table">' in content
+    )
+    assert ".table-scroll:focus-visible," in content
+    assert "pre.code-box:focus-visible" in content
+    assert ".drawer-tab:focus-visible" in content
+    assert 'panel.setAttribute("role", "tabpanel")' in content
+    assert 'panel.setAttribute("aria-labelledby"' in content
+    assert 'btn.setAttribute("aria-controls"' in content
+    assert 'btn.setAttribute("tabindex"' in content
+    assert 'ev.key === "ArrowRight"' in content
+    assert 'ev.key === "ArrowLeft"' in content
+    assert 'ev.key === "Home"' in content
+    assert 'ev.key === "End"' in content
+    assert 'ev.key === "Escape"' in content
+    assert 'buildDrawerHeader(tabs, panels, metaNode, idPrefix, "Sample details")' in content
+    assert 'body.setAttribute("tabindex", "0")' in content
+    assert 'body.setAttribute("role", "region")' in content
+
+
+def test_html_comparison_report_includes_aria_tabs_and_focusable_scroll_regions(
+    tmp_path: Path, pass_error_timeout_and_provenance_run: EvalRunResult
+) -> None:
+    from agentic_evalkit.reporters import HtmlComparisonReporter
+    from agentic_evalkit.stats import compare_runs
+
+    left = pass_error_timeout_and_provenance_run
+    right = left.model_copy(update={"run_id": "run-002"})
+    comparison = compare_runs(left, right, bootstrap_samples=200, seed=7)
+    content = (
+        HtmlComparisonReporter()
+        .write(left, right, comparison, tmp_path / "diff.html", generated_at="fixed")
+        .read_text(encoding="utf-8")
+    )
+
+    assert (
+        '<div class="table-scroll" tabindex="0" role="region" '
+        'aria-label="Comparison diff entries table">' in content
+    )
+    assert ".table-scroll:focus-visible," in content
+    assert "pre.code-box:focus-visible" in content
+    assert ".drawer-tab:focus-visible" in content
+    assert 'panel.setAttribute("role", "tabpanel")' in content
+    assert 'ev.key === "Escape"' in content
+    assert '"Comparison details"' in content

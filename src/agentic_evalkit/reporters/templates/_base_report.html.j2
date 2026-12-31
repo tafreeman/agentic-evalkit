@@ -229,6 +229,11 @@
   .table-scroll {
     overflow-x: auto;
   }
+  .table-scroll:focus-visible,
+  pre.code-box:focus-visible {
+    outline: 2px solid var(--primary-container);
+    outline-offset: -2px;
+  }
   table {
     width: 100%;
     border-collapse: collapse;
@@ -328,13 +333,19 @@
     cursor: pointer;
   }
   .drawer-tab:hover { color: var(--text); }
+  .drawer-tab:focus-visible {
+    outline: 2px solid var(--primary-container);
+    outline-offset: 2px;
+    border-radius: 3px;
+  }
   .drawer-tab[aria-selected="true"] {
     color: var(--primary);
     font-weight: 600;
     border-bottom-color: var(--primary);
   }
   .drawer-panel { padding: 16px; }
-  .drawer-panel.is-hidden { display: none; }
+  .drawer-panel.is-hidden,
+  .drawer-panel[hidden] { display: none; }
   .two-col {
     display: grid;
     grid-template-columns: 1fr 1fr;
@@ -470,7 +481,11 @@
       header.appendChild(el("span", "block-badge", badgeText));
     }
     wrap.appendChild(header);
-    wrap.appendChild(el("pre", isError ? "code-box is-error" : "code-box", content));
+    var pre = el("pre", isError ? "code-box is-error" : "code-box", content);
+    pre.setAttribute("tabindex", "0");
+    pre.setAttribute("role", "region");
+    pre.setAttribute("aria-label", title || "Code output");
+    wrap.appendChild(pre);
     return wrap;
   }
 
@@ -506,18 +521,35 @@
     return { tr: tr, shell: shell };
   }
 
-  function buildDrawerHeader(tabs, panels, metaNode) {
+  function createDrawerPanel(idPrefix, tabId, isActive) {
+    var panel = el("div", isActive ? "drawer-panel" : "drawer-panel is-hidden");
+    panel.setAttribute("role", "tabpanel");
+    panel.id = idPrefix + "-panel-" + tabId;
+    panel.setAttribute("aria-labelledby", idPrefix + "-tab-" + tabId);
+    panel.hidden = !isActive;
+    return panel;
+  }
+
+  function buildDrawerHeader(tabs, panels, metaNode, idPrefix, tabListLabel) {
     var header = el("div", "drawer-header");
     var tabList = el("div", "drawer-tabs");
     tabList.setAttribute("role", "tablist");
+    tabList.setAttribute("aria-label", tabListLabel || "Details");
     var tabButtons = [];
 
-    function selectTab(tabId) {
+    function selectTab(tabId, focusTab) {
       tabButtons.forEach(function (btn) {
-        btn.setAttribute("aria-selected", String(btn.getAttribute("data-tab") === tabId));
+        var isSelected = btn.getAttribute("data-tab") === tabId;
+        btn.setAttribute("aria-selected", String(isSelected));
+        btn.setAttribute("tabindex", isSelected ? "0" : "-1");
+        if (isSelected && focusTab) {
+          btn.focus();
+        }
       });
       Object.keys(panels).forEach(function (k) {
-        panels[k].classList.toggle("is-hidden", k !== tabId);
+        var isHidden = k !== tabId;
+        panels[k].classList.toggle("is-hidden", isHidden);
+        panels[k].hidden = isHidden;
       });
     }
 
@@ -525,14 +557,39 @@
       var btn = el("button", "drawer-tab", t.label);
       btn.type = "button";
       btn.setAttribute("role", "tab");
+      btn.id = idPrefix + "-tab-" + t.id;
       btn.setAttribute("data-tab", t.id);
+      btn.setAttribute("aria-controls", idPrefix + "-panel-" + t.id);
       btn.setAttribute("aria-selected", String(i === 0));
+      btn.setAttribute("tabindex", i === 0 ? "0" : "-1");
       btn.addEventListener("click", function (ev) {
         ev.stopPropagation();
-        selectTab(t.id);
+        selectTab(t.id, false);
       });
       tabButtons.push(btn);
       tabList.appendChild(btn);
+    });
+
+    tabList.addEventListener("keydown", function (ev) {
+      var currentIndex = tabButtons.indexOf(document.activeElement);
+      if (currentIndex === -1 || tabButtons.length === 0) {
+        return;
+      }
+      var nextIndex = null;
+      if (ev.key === "ArrowRight") {
+        nextIndex = (currentIndex + 1) % tabButtons.length;
+      } else if (ev.key === "ArrowLeft") {
+        nextIndex = (currentIndex - 1 + tabButtons.length) % tabButtons.length;
+      } else if (ev.key === "Home") {
+        nextIndex = 0;
+      } else if (ev.key === "End") {
+        nextIndex = tabButtons.length - 1;
+      }
+      if (nextIndex !== null) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        selectTab(tabButtons[nextIndex].getAttribute("data-tab"), true);
+      }
     });
 
     header.appendChild(tabList);
@@ -571,6 +628,19 @@
         return;
       }
       var drawer = config.buildDrawerRow(row, idx);
+      var shell = drawer.querySelector(".drawer-shell");
+      if (shell) {
+        shell.addEventListener("keydown", function (ev) {
+          if (ev.key === "Escape") {
+            ev.preventDefault();
+            ev.stopPropagation();
+            if (expandedDrawers[idx]) {
+              toggleRow(row);
+            }
+            row.focus();
+          }
+        });
+      }
       expandedDrawers[idx] = drawer;
       row.classList.add("is-expanded");
       row.setAttribute("aria-expanded", "true");
