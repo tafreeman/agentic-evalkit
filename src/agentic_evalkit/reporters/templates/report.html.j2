@@ -384,16 +384,14 @@
     }
     var parts = [
       entry.sample ? entry.sample.sample_id : "",
-      entry.sample ? safeStringify(entry.sample.input) : "",
-      entry.sample && entry.sample.reference ? entry.sample.reference : "",
-      entry.execution ? safeStringify(entry.execution.output) : "",
-      entry.execution && entry.execution.error ? safeStringify(entry.execution.error) : "",
-      entry.grade && entry.grade.evidence ? safeStringify(entry.grade.evidence) : ""
+      entry.sample ? compactStringify(entry.sample.input) : "",
+      entry.sample && entry.sample.reference ? compactStringify(entry.sample.reference) : "",
+      entry.execution ? compactStringify(entry.execution.output) : "",
+      entry.execution && entry.execution.error ? compactStringify(entry.execution.error) : "",
+      entry.grade && entry.grade.evidence ? compactStringify(entry.grade.evidence) : ""
     ];
     return parts.join("\n").toLowerCase();
   }
-
-  var searchCache = samples.map(buildSearchHaystack);
 
   function kvCard(label, value) {
     var card = el("div", "kv-card");
@@ -616,7 +614,9 @@
     searchInput: document.getElementById("sample-search"),
     sortSelect: document.getElementById("sample-sort"),
     countUnit: "samples",
-    searchCache: searchCache,
+    buildSearchHaystack: function (_row, idx) {
+      return buildSearchHaystack(samples[idx]);
+    },
     buildDrawerRow: buildDrawerRow,
     compareRows: compareRows,
     matchesFilter: function (row, activeFilter) {
