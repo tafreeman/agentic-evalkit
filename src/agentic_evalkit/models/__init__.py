@@ -8,6 +8,21 @@ old saved data stays readable as the package evolves, and never performs
 file or network access itself.
 """
 
+from agentic_evalkit.models.assertions import (
+    AssertionConfig,
+    AssertionsGraderConfig,
+    ContainsAllAssertion,
+    ContainsAnyAssertion,
+    ContainsAssertion,
+    ExactAssertion,
+    IContainsAssertion,
+    IExactAssertion,
+    IsJsonAssertion,
+    JsonSchemaAssertion,
+    RegexAssertion,
+    RegexFlagName,
+    StartsWithAssertion,
+)
 from agentic_evalkit.models.base import FrozenModel
 from agentic_evalkit.models.calibration import CalibrationLabel, LabeledJudgeSample
 from agentic_evalkit.models.datasets import (
@@ -47,7 +62,12 @@ __all__ = [
     "OUTPUT_REF_KEY",
     "OUTPUT_SPILL_ERROR_KEY",
     "OUTPUT_SPILL_FAILED_CODE",
+    "AssertionConfig",
+    "AssertionsGraderConfig",
     "CalibrationLabel",
+    "ContainsAllAssertion",
+    "ContainsAnyAssertion",
+    "ContainsAssertion",
     "ContaminationMetadata",
     "ContaminationStatus",
     "DatasetRef",
@@ -55,14 +75,21 @@ __all__ = [
     "EvalRunManifest",
     "EvalRunResult",
     "EvalSample",
+    "ExactAssertion",
     "ExecutionRequest",
     "ExecutionStatus",
     "FrozenModel",
     "GradeResult",
     "GradeStatus",
     "GraderSpec",
+    "IContainsAssertion",
+    "IExactAssertion",
+    "IsJsonAssertion",
+    "JsonSchemaAssertion",
     "LabeledJudgeSample",
     "NormalizedExecutionResult",
+    "RegexAssertion",
+    "RegexFlagName",
     "ResolvedDataset",
     "RunHaltReason",
     "RunLimitKind",
@@ -74,5 +101,6 @@ __all__ = [
     "SearchHit",
     "SearchPage",
     "SourceRecord",
+    "StartsWithAssertion",
     "is_output_spill_error_record",
 ]

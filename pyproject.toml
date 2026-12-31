@@ -32,6 +32,7 @@ dependencies = [
   "huggingface-hub>=0.20,<2",
   "httpx>=0.28.1,<1",
   "jinja2>=3,<4",
+  "jsonschema>=4.18,<5",
 ]
 
 [project.urls]
@@ -79,7 +80,6 @@ langfuse = ["langfuse>=3.3.1,<5"]
 [dependency-groups]
 dev = [
   "build>=1,<2",
-  "jsonschema>=4,<5",
   "hypothesis>=6,<7",
   "mkdocs>=1,<2",
   "mkdocs-material>=9,<10",
@@ -219,4 +219,8 @@ ignore_missing_imports = true
 # this override only stops the missing-import error without it.
 [[tool.mypy.overrides]]
 module = ["claude_agent_sdk.*"]
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = ["jsonschema", "jsonschema.*"]
 ignore_missing_imports = true

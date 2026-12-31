@@ -46,6 +46,43 @@ Pydantic `TypeAdapter`. Use it when "did the system return a well-formed
 response" is itself an objective, repeatable check, as the [HTTP agent
 example](http-agent-example.md) does.
 
+### Assertions in a manifest
+
+Use `assertions@1` to check an output against several rules without writing
+Python. Each assertion becomes one component of a `CompositeGrader`:
+
+```yaml
+grader: assertions@1
+grader_config:
+  output_path: [answer]
+  assertions:
+    - type: is_json
+      hard_gate: true
+    - type: json_schema
+      hard_gate: true
+      schema:
+        type: object
+        required: [status]
+    - type: contains_any
+      values: [approved, rejected]
+      weight: 2
+```
+
+The types are `exact`, `iexact`, `contains`, `icontains`, `contains_all`,
+`contains_any`, `starts_with`, `regex`, `is_json` and `json_schema`. Leave out
+`value` or `pattern` to compare with the sample's reference instead. A sample
+with no reference abstains, and an output without the `output_path` key is
+unavailable, not a failure.
+
+Mark at least one assertion `hard_gate: true` if you use `--min-pass-rate` or
+`--max-failures`, because a composite with no hard gate can't fail a build. A
+`$ref` in a schema has to point inside the same schema. The grader never fetches
+one.
+
+For a single check against the reference, name a built-in directly:
+`contains@1`, `icontains@1`, `regex@1`, `is-json@1`, or `normalized-exact-ci@1`,
+which ignores case. They read the `answer` key.
+
 ## Composite graders and hard gates
 
 `CompositeGrader` runs several component graders, keeps every child result,

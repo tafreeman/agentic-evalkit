@@ -24,6 +24,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `McpTarget` can call MCP servers that support only revision 2026-07-28, which
   has no `initialize` handshake. Other servers get the same messages as before
   (ADR-0031).
+- A manifest can set `grader: assertions@1` and list its checks in
+  `grader_config`: exact, contains, prefix, regex, JSON and JSON Schema.
+  `contains@1`, `icontains@1`, `regex@1`, `is-json@1` and
+  `normalized-exact-ci@1` do one check each. `jsonschema` is now a required
+  dependency.
 
 ### Changed
 

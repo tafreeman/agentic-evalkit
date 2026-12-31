@@ -279,7 +279,9 @@ and it recognizes only these built-in component names:
 
 - adapters: `gsm8k@1`, `swebench-verified@1`, `grounded-citation-tasks@1`,
   `field-map@1` (needs a `field_map:` block)
-- graders: `normalized-exact@1`, `judge-reference@1`, `composite-reference@1`,
+- graders: `normalized-exact@1`, `normalized-exact-ci@1`, `contains@1`,
+  `icontains@1`, `regex@1`, `is-json@1`, `assertions@1` (needs a
+  `grader_config:` block), `judge-reference@1`, `composite-reference@1`,
   `grounded-citation@1`, `swebench-harness@1`
 
 A manifest can also load its own adapter and grader from a local `components:`
