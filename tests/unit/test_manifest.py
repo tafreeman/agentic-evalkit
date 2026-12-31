@@ -414,3 +414,234 @@ def test_manifest_round_trip_preserves_hook_name_and_drops_no_secret(
     assert reloaded.target.credential_hook == _HOOK_ENV_NAME
     # The file actually written to disk never contained the secret either.
     assert _HOOK_SECRET not in round_trip_path.read_text(encoding="utf-8")
+
+
+# --- Declarative grader_config (assertions@1) validation & round-tripping ----
+
+
+def test_grader_config_loads_and_round_trips_identically(tmp_path: Path) -> None:
+    manifest_path = _write(
+        tmp_path,
+        """
+run_name: declarative-assertions
+dataset:
+  provider: local
+  dataset_id: cases.jsonl
+adapter: field-map@1
+grader: assertions@1
+field_map:
+  sample_id: [id]
+  input:
+    question: [question]
+  reference: [answer]
+grader_config:
+  output_path: [response, body]
+  assertions:
+    - type: is_json
+      hard_gate: true
+      weight: 1.0
+    - type: json_schema
+      hard_gate: true
+      schema:
+        type: object
+        required: [status]
+        properties:
+          status:
+            type: string
+    - type: icontains
+      value: ok
+      weight: 0.5
+    - type: regex
+      pattern: '"status"\\s*:\\s*"ok"'
+      flags: [ignorecase]
+target:
+  kind: callable
+  import_string: agentic_evalkit.examples.zero_target:zero_target
+""".strip()
+        + "\n",
+    )
+    document = load_manifest(manifest_path)
+    assert document.grader_config is not None
+    assert document.grader_config.output_path == ("response", "body")
+    assert len(document.grader_config.assertions) == 4
+
+    dumped = dump_manifest(document)
+    round_tripped_path = tmp_path / "round-tripped-assertions.yaml"
+    round_tripped_path.write_text(dumped, encoding="utf-8")
+    reloaded = load_manifest(round_tripped_path)
+    assert reloaded.grader_config == document.grader_config
+    assert dump_manifest(reloaded) == dumped
+
+
+def test_grader_config_rejects_empty_assertions_list(tmp_path: Path) -> None:
+    manifest_path = _write(
+        tmp_path,
+        """
+run_name: empty-assertions
+dataset:
+  provider: local
+  dataset_id: cases.jsonl
+adapter: gsm8k@1
+grader: assertions@1
+grader_config:
+  assertions: []
+target:
+  kind: callable
+  import_string: agentic_evalkit.examples.zero_target:zero_target
+""".strip()
+        + "\n",
+    )
+    with pytest.raises(ManifestValidationError) as excinfo:
+        load_manifest(manifest_path)
+    errors = excinfo.value.context.get("errors")
+    assert errors
+    assert any("grader_config.assertions" in entry["path"] for entry in errors)  # type: ignore[union-attr]
+
+
+def test_grader_config_rejects_invalid_regex_pattern(tmp_path: Path) -> None:
+    manifest_path = _write(
+        tmp_path,
+        """
+run_name: bad-regex
+dataset:
+  provider: local
+  dataset_id: cases.jsonl
+adapter: gsm8k@1
+grader: assertions@1
+grader_config:
+  assertions:
+    - type: regex
+      pattern: "[unclosed"
+target:
+  kind: callable
+  import_string: agentic_evalkit.examples.zero_target:zero_target
+""".strip()
+        + "\n",
+    )
+    with pytest.raises(ManifestValidationError) as excinfo:
+        load_manifest(manifest_path)
+    errors = excinfo.value.context.get("errors")
+    assert errors
+    assert any("pattern" in entry["path"] for entry in errors)  # type: ignore[union-attr]
+
+
+def test_grader_config_rejects_invalid_json_schema(tmp_path: Path) -> None:
+    manifest_path = _write(
+        tmp_path,
+        """
+run_name: bad-schema
+dataset:
+  provider: local
+  dataset_id: cases.jsonl
+adapter: gsm8k@1
+grader: assertions@1
+grader_config:
+  assertions:
+    - type: json_schema
+      schema:
+        type: not-a-valid-json-schema-type
+target:
+  kind: callable
+  import_string: agentic_evalkit.examples.zero_target:zero_target
+""".strip()
+        + "\n",
+    )
+    with pytest.raises(ManifestValidationError) as excinfo:
+        load_manifest(manifest_path)
+    errors = excinfo.value.context.get("errors")
+    assert errors
+    assert any("schema" in entry["path"] for entry in errors)  # type: ignore[union-attr]
+
+
+def test_grader_config_rejects_non_finite_weight(tmp_path: Path) -> None:
+    manifest_path = _write(
+        tmp_path,
+        """
+run_name: bad-weight
+dataset:
+  provider: local
+  dataset_id: cases.jsonl
+adapter: gsm8k@1
+grader: assertions@1
+grader_config:
+  assertions:
+    - type: is_json
+      weight: .inf
+target:
+  kind: callable
+  import_string: agentic_evalkit.examples.zero_target:zero_target
+""".strip()
+        + "\n",
+    )
+    with pytest.raises(ManifestValidationError) as excinfo:
+        load_manifest(manifest_path)
+    errors = excinfo.value.context.get("errors")
+    assert errors
+    assert any("weight" in entry["path"] for entry in errors)  # type: ignore[union-attr]
+
+
+def test_grader_config_mutual_exclusion_and_pairing_rules(tmp_path: Path) -> None:
+    # assertions@1 without grader_config
+    missing_cfg = _write(
+        tmp_path,
+        """
+run_name: missing-grader-config
+dataset:
+  provider: local
+  dataset_id: cases.jsonl
+adapter: gsm8k@1
+grader: assertions@1
+target:
+  kind: callable
+  import_string: agentic_evalkit.examples.zero_target:zero_target
+""".strip()
+        + "\n",
+    )
+    with pytest.raises(ManifestValidationError, match="assertions@1 requires a grader_config"):
+        load_manifest(missing_cfg)
+
+    # grader_config with wrong grader name
+    wrong_grader = _write(
+        tmp_path,
+        """
+run_name: wrong-grader
+dataset:
+  provider: local
+  dataset_id: cases.jsonl
+adapter: gsm8k@1
+grader: normalized-exact@1
+grader_config:
+  assertions:
+    - type: is_json
+target:
+  kind: callable
+  import_string: agentic_evalkit.examples.zero_target:zero_target
+""".strip()
+        + "\n",
+    )
+    with pytest.raises(ManifestValidationError, match="only valid with grader assertions@1"):
+        load_manifest(wrong_grader)
+
+    # grader_config combined with components
+    both = _write(
+        tmp_path,
+        """
+run_name: both-config-and-components
+dataset:
+  provider: local
+  dataset_id: cases.jsonl
+adapter: gsm8k@1
+grader: assertions@1
+grader_config:
+  assertions:
+    - type: is_json
+components:
+  path: custom.py
+target:
+  kind: callable
+  import_string: agentic_evalkit.examples.zero_target:zero_target
+""".strip()
+        + "\n",
+    )
+    with pytest.raises(ManifestValidationError, match="choose either grader_config or components"):
+        load_manifest(both)
