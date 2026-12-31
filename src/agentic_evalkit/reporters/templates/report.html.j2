@@ -3,28 +3,6 @@
 {% block title %}Evaluation Run {{ run.run_id }}{% endblock %}
 
 {% block extra_styles %}
-  details.meta-extra {
-    margin-bottom: 12px;
-    font-size: 12px;
-    color: var(--text-muted);
-  }
-  details.meta-extra summary {
-    cursor: pointer;
-    font-weight: 500;
-    user-select: none;
-  }
-  .meta-extra-grid {
-    display: grid;
-    grid-template-columns: max-content 1fr;
-    gap: 4px 14px;
-    margin: 8px 0 0;
-    padding: 10px 12px;
-    background: var(--surface-subtle);
-    border: 1px solid var(--border-soft);
-    border-radius: 6px;
-  }
-  .meta-extra-grid dt { font-weight: 600; color: var(--text-muted); }
-  .meta-extra-grid dd { margin: 0; font-family: var(--font-mono); color: var(--text); word-break: break-all; }
   .halt-banner {
     margin: 0 0 12px;
     padding: 10px 12px;
@@ -183,7 +161,7 @@
     <div class="meta-strip">
       <span class="meta-item"><span class="meta-label">Dataset:</span> <span class="meta-value">{{ run.resolved_dataset.dataset_id }} @ {{ run.resolved_dataset.revision }}</span></span>
       <span class="meta-sep">|</span>
-      <span class="meta-item"><span class="meta-label">Split:</span> <span class="meta-value">{{ run.resolved_dataset.config }} / {{ run.resolved_dataset.split }}</span></span>
+      <span class="meta-item"><span class="meta-label">Split:</span> <span class="meta-value">{{ run_meta.dataset_split }}</span></span>
       <span class="meta-sep">|</span>
       <span class="meta-item"><span class="meta-label">Adapter:</span> <span class="meta-value">{{ run.manifest.adapter }}</span></span>
       <span class="meta-sep">|</span>
@@ -196,20 +174,17 @@
       <summary>Run provenance &amp; timestamps</summary>
       <dl class="meta-extra-grid">
         <dt>Run name</dt><dd>{{ run.manifest.run_name }}</dd>
-        <dt>Generated at</dt><dd>{{ generated_at }}</dd>
-        <dt>Started at</dt><dd>{{ run.started_at }}</dd>
-        <dt>Finished at</dt><dd>{{ run.finished_at or "unfinished" }}</dd>
-        <dt>Environment fingerprint</dt><dd>{{ run.manifest.environment_fingerprint }}</dd>
-        <dt>Code fingerprint</dt><dd>{{ run.manifest.code_fingerprint }}</dd>
+        <dt>Generated at</dt><dd>{{ run_meta.generated_at }}</dd>
+        <dt>Started at</dt><dd>{{ run_meta.started_at }}</dd>
+        <dt>Finished at</dt><dd>{{ run_meta.finished_at }}</dd>
+        <dt>Environment fingerprint</dt><dd>{{ run_meta.environment_fingerprint }}</dd>
+        <dt>Code fingerprint</dt><dd>{{ run_meta.code_fingerprint }}</dd>
       </dl>
     </details>
 
-    {% if run.halt_reason %}
+    {% if run_meta.halt_summary %}
     <p class="halt-banner">
-      <strong>Stopped early.</strong> The {{ run.halt_reason.limit_kind }} limit of
-      {{ run.halt_reason.threshold }} was reached at {{ run.halt_reason.observed }}, and
-      {{ run.halt_reason.skipped_attempts }} attempts did not run. The counts below cover
-      only the attempts that did.
+      <strong>Stopped early.</strong> {{ run_meta.halt_summary }}
     </p>
     {% endif %}
 

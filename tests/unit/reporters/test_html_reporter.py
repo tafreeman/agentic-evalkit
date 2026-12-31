@@ -172,7 +172,10 @@ def test_html_says_when_a_limit_stopped_the_run(
     content = HtmlReporter().write(halted, tmp_path / "run.html").read_text(encoding="utf-8")
 
     assert "Stopped early." in content
-    assert re.search(r"The tokens limit of\s+900 was reached at 912", content)
+    assert (
+        "The token limit of 900 tokens was reached at 912 tokens, and 4 attempts did not run."
+        in content
+    )
 
 
 # --- Sample inspector, toolbar, and extended XSS escaping -------------------
@@ -627,11 +630,12 @@ def test_html_comparison_report_uses_native_disclosure_buttons_and_table_semanti
 
     parsed = _TableA11yParser(visible_body)
 
-    # Visually hidden caption and scope="col" on every <th>
-    assert len(parsed.captions) == 1
-    assert "sr-only" in (parsed.captions[0][0].get("class") or "").split()
-    assert parsed.captions[0][1]
-    assert len(parsed.ths) == 7
+    # Visually hidden caption and scope="col" on every <th> across both
+    # the provenance comparison table (3 cols) and the diff table (7 cols)
+    assert len(parsed.captions) == 2
+    assert all("sr-only" in (attrs.get("class") or "").split() for attrs, _ in parsed.captions)
+    assert all(text for _, text in parsed.captions)
+    assert len(parsed.ths) == 10
     assert all(th.get("scope") == "col" for th in parsed.ths)
 
     # Non-goal: comparison table does not add clickable column header sorting
@@ -826,3 +830,293 @@ def test_html_reports_include_failed_completed_pill_styles_and_inline_empty_stat
         # Static <noscript> markup does not pre-render the client-only empty-state row
         body_markup = visible_body.partition("<body>")[2]
         assert "table-empty-row" not in body_markup
+
+
+# --- Shared presentation formatters and comparison provenance ---------------
+
+
+def test_html_formats_optional_dataset_config_and_split_without_none(
+    tmp_path: Path, pass_error_timeout_and_provenance_run: EvalRunResult
+) -> None:
+    base = pass_error_timeout_and_provenance_run
+
+    cases = [
+        ("main", "test", "main / test"),
+        (None, "test", "test"),
+        ("main", None, "main"),
+        (None, None, "Not specified"),
+        ("   ", "", "Not specified"),
+    ]
+    for idx, (config, split, expected) in enumerate(cases):
+        dataset = base.resolved_dataset.model_copy(update={"config": config, "split": split})
+        run = base.model_copy(update={"resolved_dataset": dataset})
+        content = (
+            HtmlReporter()
+            .write(run, tmp_path / f"run-{idx}.html", generated_at="2026-12-31T10:05:01+00:00")
+            .read_text(encoding="utf-8")
+        )
+        visible_body, _, _ = content.partition('<script id="embedded-run-data"')
+        assert (
+            f'<span class="meta-label">Split:</span> <span class="meta-value">{expected}</span>'
+            in visible_body
+        )
+        assert "None /" not in visible_body
+        assert "/ None" not in visible_body
+
+
+def test_html_formats_uniform_utc_timestamps_and_missing_fingerprints(
+    tmp_path: Path, pass_error_timeout_and_provenance_run: EvalRunResult
+) -> None:
+    from datetime import datetime, timedelta, timezone
+
+    base = pass_error_timeout_and_provenance_run
+    offset_tz = timezone(timedelta(hours=2))
+    manifest = base.manifest.model_copy(
+        update={"environment_fingerprint": None, "code_fingerprint": "  "}
+    )
+    run = base.model_copy(
+        update={
+            "manifest": manifest,
+            "started_at": datetime(2026, 7, 2, 14, 0, 5, tzinfo=offset_tz),
+            "finished_at": None,
+        }
+    )
+
+    content = (
+        HtmlReporter()
+        .write(run, tmp_path / "run.html", generated_at="2026-12-31T10:05:01.456789+00:00")
+        .read_text(encoding="utf-8")
+    )
+    visible_body, _, _ = content.partition('<script id="embedded-run-data"')
+
+    assert "<dt>Generated at</dt><dd>2026-12-31 10:05:01 UTC</dd>" in visible_body
+    assert "<dt>Started at</dt><dd>2026-07-02 12:00:05 UTC</dd>" in visible_body
+    assert "<dt>Finished at</dt><dd>Unfinished</dd>" in visible_body
+    assert "<dt>Environment fingerprint</dt><dd>Not recorded</dd>" in visible_body
+    assert "<dt>Code fingerprint</dt><dd>Not recorded</dd>" in visible_body
+    assert "<dd>None</dd>" not in visible_body
+
+
+def test_html_formats_all_five_run_limit_kinds_and_attempt_grammar(
+    tmp_path: Path, pass_error_timeout_and_provenance_run: EvalRunResult
+) -> None:
+    base = pass_error_timeout_and_provenance_run
+
+    cases: list[tuple[RunHaltReason, str, tuple[str, ...]]] = [
+        (
+            RunHaltReason(
+                limit_kind=RunLimitKind.COST,
+                threshold=0.5,
+                observed=0.5234,
+                skipped_attempts=1,
+            ),
+            "The cost limit of $0.50 was reached at $0.52, and 1 attempt did not run.",
+            ("0.5234", "1 attempts"),
+        ),
+        (
+            RunHaltReason(
+                limit_kind=RunLimitKind.TOKENS,
+                threshold=1,
+                observed=912,
+                skipped_attempts=4,
+            ),
+            "The token limit of 1 token was reached at 912 tokens, and 4 attempts did not run.",
+            ("The tokens limit",),
+        ),
+        (
+            RunHaltReason(
+                limit_kind=RunLimitKind.TIME,
+                threshold=60.0,
+                observed=61.2345,
+                skipped_attempts=2,
+            ),
+            "The time limit of 60.0 s was reached at 61.2 s, and 2 attempts did not run.",
+            ("61.2345",),
+        ),
+        (
+            RunHaltReason(
+                limit_kind=RunLimitKind.ERROR_COUNT,
+                threshold=5,
+                observed=1,
+                skipped_attempts=1,
+            ),
+            "The error count limit of 5 errors was reached at 1 error, and 1 attempt did not run.",
+            ("error_count", "1 attempts"),
+        ),
+        (
+            RunHaltReason(
+                limit_kind=RunLimitKind.ERROR_RATE,
+                threshold=0.25,
+                observed=1 / 3,
+                skipped_attempts=1,
+            ),
+            "The error rate limit of 25.0% was reached at 33.3%, and 1 attempt did not run.",
+            ("error_rate", "0.333333", "1 attempts"),
+        ),
+    ]
+
+    for idx, (halt_reason, expected_sentence, forbidden_substrings) in enumerate(cases):
+        halted = base.model_copy(update={"halt_reason": halt_reason})
+        content = (
+            HtmlReporter()
+            .write(halted, tmp_path / f"halted-{idx}.html", generated_at="2026-12-31T10:05:01Z")
+            .read_text(encoding="utf-8")
+        )
+        visible_body, _, _ = content.partition('<script id="embedded-run-data"')
+        assert "<strong>Stopped early.</strong>" in visible_body
+        assert expected_sentence in visible_body
+        for forbidden in forbidden_substrings:
+            assert forbidden not in visible_body
+
+
+def test_html_comparison_waived_provenance_shows_plain_labels_and_expanded_table(
+    tmp_path: Path, pass_error_timeout_and_provenance_run: EvalRunResult
+) -> None:
+    from datetime import UTC, datetime
+
+    from agentic_evalkit.reporters import HtmlComparisonReporter
+    from agentic_evalkit.stats import compare_runs
+
+    left = pass_error_timeout_and_provenance_run.model_copy(
+        update={
+            "run_id": "run-base-042",
+            "manifest": pass_error_timeout_and_provenance_run.manifest.model_copy(
+                update={
+                    "run_name": "nightly-baseline",
+                    "environment_fingerprint": "linux-x86_64-py311",
+                    "code_fingerprint": "git:a1b2c3d",
+                }
+            ),
+            "resolved_dataset": pass_error_timeout_and_provenance_run.resolved_dataset.model_copy(
+                update={"config": None, "split": "test"}
+            ),
+            "started_at": datetime(2026, 12, 31, 9, 42, 10, tzinfo=UTC),
+            "finished_at": datetime(2026, 12, 31, 9, 45, 18, tzinfo=UTC),
+        }
+    )
+    right = left.model_copy(
+        update={
+            "run_id": "run-cand-043",
+            "manifest": left.manifest.model_copy(
+                update={
+                    "run_name": "pr-482-candidate",
+                    "environment_fingerprint": "darwin-arm64-py312",
+                    "code_fingerprint": None,
+                }
+            ),
+            "started_at": datetime(2026, 12, 31, 10, 0, 0, tzinfo=UTC),
+            "finished_at": datetime(2026, 12, 31, 10, 3, 12, tzinfo=UTC),
+        }
+    )
+    comparison = compare_runs(
+        left, right, bootstrap_samples=200, seed=42, allow_cross_environment=True
+    )
+    assert comparison.waived_provenance_fields == ("environment_fingerprint", "code_fingerprint")
+
+    content = (
+        HtmlComparisonReporter()
+        .write(
+            left,
+            right,
+            comparison,
+            tmp_path / "diff-waived.html",
+            generated_at="2026-12-31T10:05:01+00:00",
+        )
+        .read_text(encoding="utf-8")
+    )
+    visible_body, _, _ = content.partition('<script id="embedded-compare-data"')
+
+    # Metadata strip uses formatted Split and UTC Generated timestamp
+    assert (
+        '<span class="meta-label">Split:</span> <span class="meta-value">test</span>'
+        in visible_body
+    )
+    assert (
+        '<span class="meta-label">Generated:</span> '
+        '<span class="meta-value">2026-12-31 10:05:01 UTC</span>'
+    ) in visible_body
+
+    # Warning banner uses plain-English field names, never raw snake_case
+    assert "Cross-environment comparison:" in visible_body
+    assert (
+        "Waived provenance checks for Environment fingerprint and Code fingerprint." in visible_body
+    )
+    assert "environment_fingerprint" not in visible_body
+    assert "code_fingerprint" not in visible_body
+
+    # Provenance panel is expanded by default when waivers exist
+    assert '<details class="meta-extra provenance-panel" open>' in visible_body
+    assert "Run provenance comparison (2 waived)" in visible_body
+    assert '<th scope="col">Baseline (run-base-042)</th>' in visible_body
+    assert '<th scope="col">Candidate (run-cand-043)</th>' in visible_body
+
+    # Side-by-side baseline and candidate metadata values appear with waived badges
+    assert "nightly-baseline" in visible_body
+    assert "pr-482-candidate" in visible_body
+    assert "2026-12-31 09:42:10 UTC" in visible_body
+    assert "2026-12-31 10:00:00 UTC" in visible_body
+    assert "2026-12-31 09:45:18 UTC" in visible_body
+    assert "2026-12-31 10:03:12 UTC" in visible_body
+    assert "linux-x86_64-py311" in visible_body
+    assert "darwin-arm64-py312" in visible_body
+    assert "git:a1b2c3d" in visible_body
+    assert "Not recorded" in visible_body
+    assert visible_body.count('<span class="waived-badge">Waived</span>') == 2
+    assert visible_body.count('class="provenance-row is-waived"') == 2
+
+
+def test_html_comparison_provenance_panel_is_collapsed_without_waivers(
+    tmp_path: Path, pass_error_timeout_and_provenance_run: EvalRunResult
+) -> None:
+    from agentic_evalkit.reporters import HtmlComparisonReporter
+    from agentic_evalkit.stats import compare_runs
+
+    left = pass_error_timeout_and_provenance_run
+    right = left.model_copy(update={"run_id": "run-002"})
+    comparison = compare_runs(left, right, bootstrap_samples=200, seed=7)
+    assert comparison.waived_provenance_fields == ()
+
+    content = (
+        HtmlComparisonReporter()
+        .write(
+            left,
+            right,
+            comparison,
+            tmp_path / "diff-clean.html",
+            generated_at="2026-12-31T10:05:01Z",
+        )
+        .read_text(encoding="utf-8")
+    )
+    visible_body, _, _ = content.partition('<script id="embedded-compare-data"')
+
+    assert "Cross-environment comparison:" not in visible_body
+    assert '<details class="meta-extra provenance-panel">' in visible_body
+    assert '<details class="meta-extra provenance-panel" open>' not in visible_body
+    assert '<span class="waived-badge">Waived</span>' not in visible_body
+
+
+def test_html_formatting_helper_edge_cases() -> None:
+    from datetime import datetime
+
+    from agentic_evalkit.reporters import html as html_module
+
+    # Naive datetime and naive ISO string assume UTC
+    assert (
+        html_module._format_timestamp(datetime(2026, 7, 2, 12, 30, 0)) == "2026-07-02 12:30:00 UTC"
+    )
+    assert html_module._format_timestamp("2026-07-02T12:30:00") == "2026-07-02 12:30:00 UTC"
+    assert html_module._format_timestamp("   ", fallback="Not recorded") == "Not recorded"
+    assert html_module._format_timestamp("fixed") == "fixed"
+
+    # Provenance label fallback and human list joining
+    assert html_module._format_provenance_field_label("custom.field_name") == "Custom field name"
+    assert html_module._join_human_list(()) == ""
+    assert html_module._join_human_list(("Environment fingerprint",)) == "Environment fingerprint"
+    assert (
+        html_module._join_human_list(("Environment fingerprint", "Code fingerprint"))
+        == "Environment fingerprint and Code fingerprint"
+    )
+    assert (
+        html_module._join_human_list(("Adapter", "Grader", "Code fingerprint"))
+        == "Adapter, Grader, and Code fingerprint"
+    )
