@@ -5,10 +5,14 @@ files or the network (design doc §11.3, plan Task 13).
 
 import re
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from agentic_evalkit.models import EvalRunResult, RunHaltReason, RunLimitKind
 from agentic_evalkit.reporters import HtmlReporter
 from agentic_evalkit.stats import build_report_aggregates, wilson_interval
+
+if TYPE_CHECKING:
+    from pydantic import JsonValue
 
 _URL_PATTERN = re.compile(r"""(?:src|href)\s*=\s*["']https?://""", re.IGNORECASE)
 
@@ -877,7 +881,7 @@ def test_html_comparison_report_uses_unified_percentages_and_plain_language_gate
     expected_lo = f"{comparison.lower_percentile * 100:+.2f}%"
     expected_hi = f"{comparison.upper_percentile * 100:+.2f}%"
 
-    ci_gate: dict[str, object] = {
+    ci_gate: dict[str, JsonValue] = {
         "passed": False,
         "mode": "ci",
         "max_regression": 0.05,
@@ -891,7 +895,7 @@ def test_html_comparison_report_uses_unified_percentages_and_plain_language_gate
             right,
             comparison,
             tmp_path / "diff_ci.html",
-            gate=ci_gate,  # type: ignore[arg-type]
+            gate=ci_gate,
             generated_at="fixed",
         )
         .read_text(encoding="utf-8")
@@ -905,7 +909,8 @@ def test_html_comparison_report_uses_unified_percentages_and_plain_language_gate
 
     # Plain-language Regression Gate banner with percentage units and no raw key=value syntax
     assert "Regression Gate FAIL:" in visible_ci
-    assert "Observed pass rate delta" in visible_ci
+    # In ci mode the gate reads the interval's upper bound, not the estimate.
+    assert "Upper 95% bound of the pass rate delta" in visible_ci
     assert "falls below threshold" in visible_ci
     assert "&gt;= -5.00%" in visible_ci
     assert "max regression 5.00%" in visible_ci
@@ -913,7 +918,7 @@ def test_html_comparison_report_uses_unified_percentages_and_plain_language_gate
     for raw_token in ("mode=", "observed=", "threshold>=", "max_regression="):
         assert raw_token not in visible_ci
 
-    point_gate: dict[str, object] = {
+    point_gate: dict[str, JsonValue] = {
         "passed": True,
         "mode": "point",
         "max_regression": 0.01,
@@ -927,7 +932,7 @@ def test_html_comparison_report_uses_unified_percentages_and_plain_language_gate
             right,
             comparison,
             tmp_path / "diff_point.html",
-            gate=point_gate,  # type: ignore[arg-type]
+            gate=point_gate,
             generated_at="fixed",
         )
         .read_text(encoding="utf-8")
@@ -935,6 +940,7 @@ def test_html_comparison_report_uses_unified_percentages_and_plain_language_gate
     visible_point, _, _ = point_html.partition('<script id="embedded-compare-data"')
     assert "Regression Gate PASS:" in visible_point
     assert "+2.50%" in visible_point
+    assert "Upper 95% bound" not in visible_point
     assert "meets threshold" in visible_point
     assert "&gt;= -1.00%" in visible_point
     assert "max regression 1.00%" in visible_point

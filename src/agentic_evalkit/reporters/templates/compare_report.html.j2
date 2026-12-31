@@ -143,10 +143,11 @@
     {% endif %}
 
     {% if gate %}
+    {% set gate_metric_label = "Upper 95% bound of the pass rate delta" if gate.mode == "ci" else "Pass rate delta" %}
     {% set gate_mode_label = "bootstrap CI mode" if gate.mode == "ci" else ("point estimate mode" if gate.mode == "point" else gate.mode ~ " mode") %}
     <p class="notice-banner" style="{% if gate.passed %}background: var(--pass-bg); border-color: var(--pass-border); color: var(--pass-fg);{% else %}background: var(--fail-bg); border-color: var(--fail-border); color: var(--fail-fg);{% endif %}">
       <strong>Regression Gate {{ "PASS" if gate.passed else "FAIL" }}:</strong>
-      Observed pass rate delta <span class="mono tabular-nums">{{ "%+.2f%%"|format(gate.observed * 100) }}</span>
+      {{ gate_metric_label }} <span class="mono tabular-nums">{{ "%+.2f%%"|format(gate.observed * 100) }}</span>
       {{ "meets" if gate.passed else "falls below" }} threshold <span class="mono tabular-nums">&gt;= {{ "%+.2f%%"|format(gate.threshold * 100) }}</span>
       (max regression {{ "%.2f%%"|format(gate.max_regression * 100) }}, {{ gate_mode_label }}).
     </p>
