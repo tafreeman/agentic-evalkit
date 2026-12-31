@@ -47,6 +47,33 @@ def _outcome(sample: SampleResult) -> str:
     return str(sample.execution.status.value)
 
 
+def _filter_bucket(outcome: str) -> str:
+    if outcome == "failed":
+        return "error"
+    if outcome == "completed":
+        return "ungraded"
+    return outcome
+
+
+def _filter_counts(sample_rows: list[dict[str, object]]) -> dict[str, int]:
+    counts: dict[str, int] = {
+        "all": len(sample_rows),
+        "pass": 0,
+        "fail": 0,
+        "partial": 0,
+        "error": 0,
+        "timeout": 0,
+        "cancelled": 0,
+        "abstain": 0,
+        "unavailable": 0,
+        "ungraded": 0,
+    }
+    for row in sample_rows:
+        bucket = str(row["filter_bucket"])
+        counts[bucket] = counts.get(bucket, 0) + 1
+    return counts
+
+
 def _output_text(sample: SampleResult) -> str:
     output = sample.execution.output
     if output is None:
@@ -69,11 +96,13 @@ def _total_tokens(sample: SampleResult) -> int | None:
 
 
 def _sample_row(sample: SampleResult) -> dict[str, object]:
+    outcome = _outcome(sample)
     return {
         "sample_id": sample.sample.sample_id,
         "attempt": sample.execution.attempt,
         "execution_status": sample.execution.status.value,
-        "outcome": _outcome(sample),
+        "outcome": outcome,
+        "filter_bucket": _filter_bucket(outcome),
         "score": sample.grade.score if sample.grade is not None else None,
         "latency_ms": sample.execution.latency_ms,
         "input_tokens": sample.execution.input_tokens,
@@ -174,12 +203,14 @@ class HtmlReporter:
         resolved_generated_at = (
             generated_at if generated_at is not None else _default_generated_at()
         )
+        sample_rows = [_sample_row(sample) for sample in run.samples]
         template = self._environment.get_template(_TEMPLATE_NAME)
         content = template.render(
             run=run,
             generated_at=resolved_generated_at,
             aggregates=aggregates,
-            sample_rows=[_sample_row(sample) for sample in run.samples],
+            sample_rows=sample_rows,
+            filter_counts=_filter_counts(sample_rows),
             run_json=_embedded_run_json(
                 run, aggregates=aggregates, generated_at=resolved_generated_at
             ),

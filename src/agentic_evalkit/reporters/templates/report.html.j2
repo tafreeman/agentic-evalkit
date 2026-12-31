@@ -256,15 +256,26 @@
 
   <section class="toolbar">
     <div class="filter-group" id="filter-bar" role="group" aria-label="Filter samples by outcome">
-      <button type="button" class="filter-button" data-filter="all" aria-pressed="true">All</button>
-      <button type="button" class="filter-button" data-filter="pass" aria-pressed="false">Pass</button>
-      <button type="button" class="filter-button" data-filter="fail" aria-pressed="false">Fail</button>
-      <button type="button" class="filter-button" data-filter="partial" aria-pressed="false">Partial</button>
-      <button type="button" class="filter-button" data-filter="error" aria-pressed="false">Error</button>
-      <button type="button" class="filter-button" data-filter="timeout" aria-pressed="false">Timeout</button>
-      <button type="button" class="filter-button" data-filter="cancelled" aria-pressed="false">Cancelled</button>
-      <button type="button" class="filter-button" data-filter="abstain" aria-pressed="false">Abstain</button>
-      <button type="button" class="filter-button" data-filter="unavailable" aria-pressed="false">Unavailable</button>
+      <button type="button" class="filter-button" data-filter="all" aria-pressed="true">All ({{ filter_counts.all }})</button>
+      <button type="button" class="filter-button" data-filter="pass" aria-pressed="false">Pass ({{ filter_counts.pass }})</button>
+      <button type="button" class="filter-button" data-filter="fail" aria-pressed="false">Fail ({{ filter_counts.fail }})</button>
+      <button type="button" class="filter-button" data-filter="partial" aria-pressed="false">Partial ({{ filter_counts.partial }})</button>
+      <button type="button" class="filter-button" data-filter="error" aria-pressed="false">Error ({{ filter_counts.error }})</button>
+      {% if filter_counts.timeout %}
+      <button type="button" class="filter-button" data-filter="timeout" aria-pressed="false">Timeout ({{ filter_counts.timeout }})</button>
+      {% endif %}
+      {% if filter_counts.cancelled %}
+      <button type="button" class="filter-button" data-filter="cancelled" aria-pressed="false">Cancelled ({{ filter_counts.cancelled }})</button>
+      {% endif %}
+      {% if filter_counts.abstain %}
+      <button type="button" class="filter-button" data-filter="abstain" aria-pressed="false">Abstain ({{ filter_counts.abstain }})</button>
+      {% endif %}
+      {% if filter_counts.unavailable %}
+      <button type="button" class="filter-button" data-filter="unavailable" aria-pressed="false">Unavailable ({{ filter_counts.unavailable }})</button>
+      {% endif %}
+      {% if filter_counts.ungraded %}
+      <button type="button" class="filter-button" data-filter="ungraded" aria-pressed="false">Ungraded ({{ filter_counts.ungraded }})</button>
+      {% endif %}
     </div>
 
     <div class="controls-right">
@@ -315,6 +326,7 @@
               data-index="{{ loop.index0 }}"
               data-sample-id="{{ row.sample_id }}"
               data-outcome="{{ row.outcome }}"
+              data-filter-bucket="{{ row.filter_bucket }}"
               data-score="{{ row.score if row.score is not none else '' }}"
               data-latency="{{ row.latency_ms if row.latency_ms is not none else '' }}"
               data-tokens="{{ row.total_tokens if row.total_tokens is not none else '' }}"
@@ -329,7 +341,7 @@
               </button>
             </td>
             <td><span class="outcome-pill status-{{ row.outcome }}">{{ row.outcome }}</span></td>
-            <td class="num mono {% if row.outcome == 'fail' or row.outcome == 'error' %}score-fail{% elif row.outcome == 'pass' %}score-pass{% endif %}">{{ "%.2f"|format(row.score) if row.score is not none else "-" }}</td>
+            <td class="num mono {% if row.outcome in ('fail', 'failed', 'error') %}score-fail{% elif row.outcome == 'pass' %}score-pass{% endif %}">{{ "%.2f"|format(row.score) if row.score is not none else "-" }}</td>
             <td class="num mono">{{ "{:,.0f} ms".format(row.latency_ms) if row.latency_ms is not none else "-" }}</td>
             <td class="num mono">{{ "{:,}".format(row.total_tokens) if row.total_tokens is not none else "-" }}</td>
             <td class="num mono">{{ "${:.4f}".format(row.cost_usd) if row.cost_usd is not none else "-" }}</td>
@@ -620,7 +632,11 @@
     buildDrawerRow: buildDrawerRow,
     compareRows: compareRows,
     matchesFilter: function (row, activeFilter) {
-      return activeFilter === "all" || row.getAttribute("data-outcome") === activeFilter;
+      if (activeFilter === "all") {
+        return true;
+      }
+      var bucket = row.getAttribute("data-filter-bucket") || row.getAttribute("data-outcome") || "";
+      return bucket === activeFilter;
     }
   });
 {% endblock %}

@@ -651,3 +651,178 @@ def test_html_comparison_report_uses_native_disclosure_buttons_and_table_semanti
         btn.get("type") == "button" and btn.get("aria-expanded") == "false"
         for btn in parsed.row_toggle_buttons
     )
+
+
+# --- Filter buckets, counts, pill styles, and inline empty state ------------
+
+
+def test_filter_bucket_helper_maps_all_outcomes() -> None:
+    from agentic_evalkit.reporters import html as html_module
+
+    assert html_module._filter_bucket("failed") == "error"
+    assert html_module._filter_bucket("completed") == "ungraded"
+    for outcome in (
+        "pass",
+        "fail",
+        "partial",
+        "error",
+        "timeout",
+        "cancelled",
+        "abstain",
+        "unavailable",
+    ):
+        assert html_module._filter_bucket(outcome) == outcome
+
+
+def test_html_filter_buckets_and_counts_align_with_run_summary_for_failed_and_ungraded(
+    tmp_path: Path, pass_error_timeout_and_provenance_run: EvalRunResult
+) -> None:
+    from agentic_evalkit.models import ExecutionStatus, GradeStatus
+    from agentic_evalkit.runner import _summarize
+
+    base = pass_error_timeout_and_provenance_run
+    pass_sample = base.samples[0]
+    assert pass_sample.grade is not None
+
+    failed_exec_sample = pass_sample.model_copy(
+        update={
+            "sample": pass_sample.sample.model_copy(update={"sample_id": "s-exec-failed"}),
+            "execution": pass_sample.execution.model_copy(
+                update={
+                    "status": ExecutionStatus.FAILED,
+                    "output": None,
+                    "error": {"code": "exit_1", "message": "target crashed"},
+                }
+            ),
+            "grade": None,
+        }
+    )
+    error_exec_sample = pass_sample.model_copy(
+        update={
+            "sample": pass_sample.sample.model_copy(update={"sample_id": "s-exec-error"}),
+            "execution": pass_sample.execution.model_copy(
+                update={
+                    "status": ExecutionStatus.ERROR,
+                    "output": None,
+                    "error": {"code": "harness", "message": "harness boom"},
+                }
+            ),
+            "grade": None,
+        }
+    )
+    grade_error_sample = pass_sample.model_copy(
+        update={
+            "sample": pass_sample.sample.model_copy(update={"sample_id": "s-grade-error"}),
+            "grade": pass_sample.grade.model_copy(
+                update={"status": GradeStatus.ERROR, "score": None}
+            ),
+        }
+    )
+    ungraded_completed_sample = pass_sample.model_copy(
+        update={
+            "sample": pass_sample.sample.model_copy(update={"sample_id": "s-ungraded"}),
+            "execution": pass_sample.execution.model_copy(
+                update={"status": ExecutionStatus.COMPLETED}
+            ),
+            "grade": None,
+        }
+    )
+    timeout_sample = pass_sample.model_copy(
+        update={
+            "sample": pass_sample.sample.model_copy(update={"sample_id": "s-timeout"}),
+            "execution": pass_sample.execution.model_copy(
+                update={"status": ExecutionStatus.TIMEOUT, "output": None}
+            ),
+            "grade": None,
+        }
+    )
+
+    samples = (
+        pass_sample,
+        failed_exec_sample,
+        error_exec_sample,
+        grade_error_sample,
+        ungraded_completed_sample,
+        timeout_sample,
+    )
+    summary = _summarize(list(samples))
+    assert summary.errors == 3
+
+    run = base.model_copy(update={"samples": samples, "summary": summary})
+    content = (
+        HtmlReporter().write(run, tmp_path / "run.html", generated_at="fixed").read_text("utf-8")
+    )
+    visible_body, _, _ = content.partition('<script id="embedded-run-data"')
+
+    # Summary chip and filter button counts match
+    assert "Errors 3/6" in visible_body
+    assert ">All (6)</button>" in visible_body
+    assert ">Pass (1)</button>" in visible_body
+    assert ">Fail (0)</button>" in visible_body
+    assert ">Partial (0)</button>" in visible_body
+    assert ">Error (3)</button>" in visible_body
+    assert ">Timeout (1)</button>" in visible_body
+    assert ">Ungraded (1)</button>" in visible_body
+
+    # Zero-count secondary filter buttons are hidden
+    assert 'data-filter="cancelled"' not in visible_body
+    assert 'data-filter="abstain"' not in visible_body
+    assert 'data-filter="unavailable"' not in visible_body
+
+    # ExecutionStatus.FAILED row maps to error bucket, gets status-failed pill and score-fail
+    assert re.search(
+        r'data-sample-id="s-exec-failed"\s+data-outcome="failed"\s+data-filter-bucket="error"',
+        visible_body,
+    )
+    assert '<span class="outcome-pill status-failed">failed</span>' in visible_body
+    assert re.search(
+        r'<span class="outcome-pill status-failed">failed</span></td>\s*'
+        r'<td class="num mono score-fail">-</td>',
+        visible_body,
+    )
+
+    # Ungraded completed row maps to ungraded bucket and gets status-completed pill
+    assert re.search(
+        r'data-sample-id="s-ungraded"\s+data-outcome="completed"\s+data-filter-bucket="ungraded"',
+        visible_body,
+    )
+    assert '<span class="outcome-pill status-completed">completed</span>' in visible_body
+
+
+def test_html_reports_include_failed_completed_pill_styles_and_inline_empty_state(
+    tmp_path: Path, pass_error_timeout_and_provenance_run: EvalRunResult
+) -> None:
+    from agentic_evalkit.reporters import HtmlComparisonReporter
+    from agentic_evalkit.stats import compare_runs
+
+    run = pass_error_timeout_and_provenance_run
+    single_html = (
+        HtmlReporter().write(run, tmp_path / "run.html", generated_at="fixed").read_text("utf-8")
+    )
+
+    right = run.model_copy(update={"run_id": "run-002"})
+    comparison = compare_runs(run, right, bootstrap_samples=200, seed=7)
+    compare_html = (
+        HtmlComparisonReporter()
+        .write(run, right, comparison, tmp_path / "diff.html", generated_at="fixed")
+        .read_text("utf-8")
+    )
+
+    for content, script_marker in (
+        (single_html, '<script id="embedded-run-data"'),
+        (compare_html, '<script id="embedded-compare-data"'),
+    ):
+        visible_body, _, script_tail = content.partition(script_marker)
+        # Pill styles for failed and completed
+        assert ".status-fail, .status-failed, .status-error" in content
+        assert ".status-completed, .status-cancelled" in content
+        # Inline empty state styles and client-side logic using textContent
+        assert ".table-empty-state" in content
+        assert ".reset-filters-button" in content
+        assert "function resetFilters()" in script_tail
+        assert "function updateEmptyState(" in script_tail
+        assert "emptyMessageEl.textContent = message;" in script_tail
+        assert '"Reset filters"' in script_tail
+        # Static <noscript> markup does not pre-render the client-only empty-state row
+        body_markup = visible_body.partition("<body>")[2]
+        assert "table-empty-row" not in body_markup
