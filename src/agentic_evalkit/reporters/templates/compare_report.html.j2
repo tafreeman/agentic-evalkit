@@ -208,7 +208,7 @@
   </section>
 
   <section class="table-card">
-    <div class="table-scroll">
+    <div class="table-scroll" tabindex="0" role="region" aria-label="Comparison diff entries table">
       <table id="diff-table">
         <thead>
           <tr>
@@ -350,11 +350,12 @@
       { id: "telemetry", label: "Telemetry" },
       { id: "error", label: "Error Details" }
     ];
+    var idPrefix = "diff-" + rowIdx;
     var panels = {};
-    shell.appendChild(buildDrawerHeader(tabs, panels, el("span", "mono", "Sample ID: " + sampleId)));
+    shell.appendChild(buildDrawerHeader(tabs, panels, el("span", "mono", "Sample ID: " + sampleId), idPrefix, "Comparison details"));
 
     // Tab 1: Side-by-Side Output & Evidence
-    var sidePanel = el("div", "drawer-panel");
+    var sidePanel = createDrawerPanel(idPrefix, "side", true);
     var sideGrid = el("div", "two-col");
     function renderOutputEvidence(pane, entry) {
       var exec = entry.execution || {};
@@ -371,7 +372,7 @@
     shell.appendChild(sidePanel);
 
     // Tab 2: Prompt & Reference
-    var promptPanel = el("div", "drawer-panel is-hidden");
+    var promptPanel = createDrawerPanel(idPrefix, "prompt", false);
     var refEntry = rEntry || lEntry;
     var promptStack = el("div", "pane-stack");
     if (refEntry && refEntry.sample) {
@@ -385,7 +386,7 @@
     shell.appendChild(promptPanel);
 
     // Tab 3: Tool Calls side-by-side
-    var toolsPanel = el("div", "drawer-panel is-hidden");
+    var toolsPanel = createDrawerPanel(idPrefix, "tools", false);
     var toolsGrid = el("div", "two-col");
     function renderTools(pane, entry) {
       var calls = entry.execution && Array.isArray(entry.execution.tool_calls) ? entry.execution.tool_calls : [];
@@ -402,7 +403,7 @@
     shell.appendChild(toolsPanel);
 
     // Tab 4: Telemetry side-by-side
-    var telPanel = el("div", "drawer-panel is-hidden");
+    var telPanel = createDrawerPanel(idPrefix, "telemetry", false);
     var telGrid = el("div", "two-col");
     function renderTel(pane, entry) {
       var exec = entry.execution || {};
@@ -424,7 +425,7 @@
     shell.appendChild(telPanel);
 
     // Tab 5: Error Details side-by-side
-    var errPanel = el("div", "drawer-panel is-hidden");
+    var errPanel = createDrawerPanel(idPrefix, "error", false);
     var errGrid = el("div", "two-col");
     function renderErr(pane, entry) {
       var err = entry.execution ? entry.execution.error : null;
