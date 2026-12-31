@@ -86,6 +86,12 @@ from agentic_evalkit.events import (
 )
 from agentic_evalkit.examples.reference_judge import ReferenceJudgeClient
 from agentic_evalkit.graders.composite import CompositeGrader, WeightedGrader
+from agentic_evalkit.graders.deterministic import (
+    ContainsGrader,
+    IsJsonGrader,
+    RegexGrader,
+    compile_assertions_grader,
+)
 from agentic_evalkit.graders.exact import ExactMatchGrader
 from agentic_evalkit.graders.grounding import build_grounded_citation_grader
 from agentic_evalkit.graders.harness import HarnessGrader
@@ -214,6 +220,13 @@ def _build_known_graders() -> dict[str, Grader]:
     unchanged, still evaluated once at import time.
     """
     exact_match = ExactMatchGrader(name="normalized-exact@1", extractor=_extract_answer)
+    exact_match_ci = ExactMatchGrader(
+        name="normalized-exact-ci@1", extractor=_extract_answer, case_fold=True
+    )
+    contains = ContainsGrader(name="contains@1", case_sensitive=True)
+    icontains = ContainsGrader(name="icontains@1", case_sensitive=False)
+    regex = RegexGrader(name="regex@1")
+    is_json = IsJsonGrader(name="is-json@1")
     # calibration=None means nobody has verified this judge is accurate
     # enough to trust (there's no track record proving it against
     # known-correct/incorrect examples). Because of that, JudgeGrader.grade
@@ -272,6 +285,11 @@ def _build_known_graders() -> dict[str, Grader]:
     )
     return {
         "normalized-exact@1": exact_match,
+        "normalized-exact-ci@1": exact_match_ci,
+        "contains@1": contains,
+        "icontains@1": icontains,
+        "regex@1": regex,
+        "is-json@1": is_json,
         "judge-reference@1": judge_reference,
         "composite-reference@1": composite_reference,
         "grounded-citation@1": grounded_citation,
@@ -922,6 +940,11 @@ def components_for_document(
     manifest = document.manifest
     adapters = dict(_KNOWN_ADAPTERS)
     graders = dict(_KNOWN_GRADERS)
+    if document.grader_config is not None:
+        identity = digest(document.grader_config.model_dump(mode="json"))
+        grader_name = f"assertions@1:{identity}"
+        graders[grader_name] = compile_assertions_grader(document.grader_config, name=grader_name)
+        manifest = manifest.model_copy(update={"grader": grader_name})
     if document.field_map is not None:
         identity = digest(document.field_map.model_dump(mode="json"))
         name = f"field-map@1:{identity}"
@@ -1069,7 +1092,20 @@ def _checkpoint_required() -> None:
 
 
 _OBJECTIVE_GRADER_TYPES: frozenset[str] = frozenset(
-    {"exact_match", "schema", "grounded_citation", "harness", "integrity"}
+    {
+        "exact_match",
+        "schema",
+        "grounded_citation",
+        "harness",
+        "integrity",
+        "contains",
+        "contains_all",
+        "contains_any",
+        "starts_with",
+        "regex",
+        "is_json",
+        "json_schema",
+    }
 )
 
 

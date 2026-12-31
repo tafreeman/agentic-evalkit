@@ -46,6 +46,7 @@ from agentic_evalkit.models import (
     RunLimits,
     SamplingPolicy,
 )
+from agentic_evalkit.models.assertions import AssertionsGraderConfig
 from agentic_evalkit.models.base import FrozenModel
 from agentic_evalkit.models.field_map import FieldMapConfig
 
@@ -164,6 +165,7 @@ class _ManifestFile(FrozenModel):
     baseline_compatibility_rules: dict[str, ModelJsonValue] = Field(default_factory=dict)
     contamination: ContaminationMetadata | None = None
     field_map: FieldMapConfig | None = None
+    grader_config: AssertionsGraderConfig | None = None
     components: ComponentFactoryConfig | None = None
     limits: RunLimits | None = None
 
@@ -191,6 +193,7 @@ class ManifestDocument(FrozenModel):
 
     manifest: EvalRunManifest
     field_map: FieldMapConfig | None = None
+    grader_config: AssertionsGraderConfig | None = None
     components: ComponentFactoryConfig | None = None
     limits: RunLimits | None = None
     target: CallableTargetConfig | SubprocessTargetConfig | HttpTargetConfig = Field(
@@ -318,6 +321,31 @@ def load_manifest(path: str | Path) -> ManifestDocument:
         raise ManifestValidationError(message="field_map is only valid with adapter field-map@1")
     if parsed.field_map is not None and parsed.components is not None:
         raise ManifestValidationError(message="choose either field_map or components")
+    if parsed.grader == "assertions@1" and parsed.grader_config is None:
+        raise ManifestValidationError(
+            message="assertions@1 requires a grader_config block",
+            context={
+                "errors": ({"path": "grader_config", "message": "required for assertions@1"},)
+            },
+        )
+    if parsed.grader_config is not None and parsed.grader != "assertions@1":
+        raise ManifestValidationError(
+            message="grader_config is only valid with grader assertions@1",
+            context={
+                "errors": (
+                    {"path": "grader_config", "message": "only valid with grader assertions@1"},
+                )
+            },
+        )
+    if parsed.grader_config is not None and parsed.components is not None:
+        raise ManifestValidationError(
+            message="choose either grader_config or components",
+            context={
+                "errors": (
+                    {"path": "grader_config", "message": "cannot be combined with components"},
+                )
+            },
+        )
     components = parsed.components
     if components is not None:
         components = components.model_copy(
@@ -327,6 +355,7 @@ def load_manifest(path: str | Path) -> ManifestDocument:
         manifest=manifest,
         target=parsed.target,
         field_map=parsed.field_map,
+        grader_config=parsed.grader_config,
         components=components,
         limits=parsed.limits,
     )
@@ -376,6 +405,8 @@ def dump_manifest(document: ManifestDocument) -> str:
         payload["contamination"] = manifest.contamination.model_dump(mode="json", exclude_none=True)
     if document.field_map is not None:
         payload["field_map"] = document.field_map.model_dump(mode="json", exclude_none=True)
+    if document.grader_config is not None:
+        payload["grader_config"] = document.grader_config.model_dump(mode="json", exclude_none=True)
     if document.components is not None:
         payload["components"] = document.components.model_dump(mode="json", exclude_none=True)
     if document.limits is not None:
