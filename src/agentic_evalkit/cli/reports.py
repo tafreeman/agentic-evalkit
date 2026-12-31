@@ -35,6 +35,7 @@ from it, never the other way around.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import math
 from pathlib import Path
@@ -45,6 +46,15 @@ import typer
 if TYPE_CHECKING:
     from pydantic import JsonValue
 
+    from agentic_evalkit.ports.graders import Grader
+
+from agentic_evalkit.artifacts import ArtifactStore
+from agentic_evalkit.cli._scoring import (
+    KNOWN_GRADERS,
+    enforce_calibration_gating,
+    evaluate_run_gates,
+    validate_run_gates,
+)
 from agentic_evalkit.cli.app import (
     ExitCode,
     app,
@@ -53,13 +63,16 @@ from agentic_evalkit.cli.app import (
     run_cli_command,
     safe_text,
 )
+from agentic_evalkit.components import load_component_bundle
 from agentic_evalkit.errors import ManifestValidationError
+from agentic_evalkit.manifest import load_manifest
 from agentic_evalkit.models import EvalRunResult
 from agentic_evalkit.redaction import DEFAULT_REDACTION_POLICY, apply_redaction
 from agentic_evalkit.reporters import REPORTER_FORMATS, HtmlComparisonReporter, Reporter
+from agentic_evalkit.runner import EvalRunner
 from agentic_evalkit.stats import ComparisonResult, build_report_aggregates, compare_runs
 
-__all__ = ["compare", "load_run_result", "report"]
+__all__ = ["compare", "load_run_result", "report", "score"]
 
 #: The top-level keys, out of everything ``build_envelope`` writes, that are
 #: actually needed to rebuild an ``EvalRunResult`` object. The envelope also
@@ -152,6 +165,8 @@ def load_run_result(path: str | Path) -> EvalRunResult:
         model_input["schema_version"] = envelope["schema_version"]
     if "halt_reason" in envelope:
         model_input["halt_reason"] = envelope["halt_reason"]
+    if "parent_run_id" in envelope:
+        model_input["parent_run_id"] = envelope["parent_run_id"]
     try:
         return EvalRunResult.model_validate(model_input)
     except ValueError as error:
@@ -485,3 +500,205 @@ def report(
 
 #: Default output suffix per format when ``--output`` is omitted.
 _SUFFIXES = {"jsonl": ".jsonl", "markdown": ".md", "html": ".html", "junit": ".xml"}
+
+
+# --- score ------------------------------------------------------------------
+
+
+def _resolve_score_grader(
+    *,
+    grader_name: str | None,
+    manifest_path: Path | None,
+    existing_compatibility_rules: dict[str, JsonValue],
+) -> tuple[str, Grader, dict[str, JsonValue] | None]:
+    """Resolve a built-in or manifest component-bundle grader without importing any target."""
+    if grader_name is None and manifest_path is None:
+        raise ManifestValidationError(
+            message="specify --grader or --manifest to select a grader for scoring",
+            context={
+                "errors": ({"path": "grader", "message": "required when --manifest is omitted"},)
+            },
+        )
+
+    graders: dict[str, Grader] = dict(KNOWN_GRADERS)
+    compatibility_rules: dict[str, JsonValue] | None = None
+    selected_name = grader_name
+
+    if manifest_path is not None:
+        document = load_manifest(manifest_path)
+        if document.components is not None:
+            loaded = load_component_bundle(document.components)
+            component_grader_name = f"component-grader@1:{loaded.identity.fingerprint}"
+            graders[component_grader_name] = loaded.bundle.grader
+            if selected_name is None or selected_name == component_grader_name:
+                selected_name = component_grader_name
+                compatibility_rules = dict(existing_compatibility_rules)
+                compatibility_rules["component_factory"] = dict(loaded.identity.as_manifest_value())
+        elif selected_name is None:
+            selected_name = document.manifest.grader
+
+    if selected_name is None or selected_name not in graders:
+        raise ManifestValidationError(
+            message=(f"unknown grader {selected_name!r}; known graders: {sorted(graders)}"),
+            context={
+                "errors": ({"path": "grader", "message": f"unknown grader {selected_name!r}"},)
+            },
+        )
+    return (selected_name, graders[selected_name], compatibility_rules)
+
+
+@app.command()
+def score(
+    source: Annotated[
+        Path,
+        typer.Argument(
+            help="Saved canonical run JSON file to rescore offline (from 'agentic-evalkit run')."
+        ),
+    ],
+    grader: Annotated[
+        str | None,
+        typer.Option(
+            "--grader",
+            help="Built-in grader name to apply (e.g. normalized-exact@1, judge-reference@1).",
+        ),
+    ] = None,
+    manifest: Annotated[
+        Path | None,
+        typer.Option(
+            "--manifest",
+            help="Optional manifest YAML file to resolve a grader or component bundle.",
+        ),
+    ] = None,
+    output: Annotated[
+        Path | None,
+        typer.Option(
+            "--output",
+            help=(
+                "Where to write the rescored canonical run JSON file. "
+                "Must not overwrite the input file in place."
+            ),
+        ),
+    ] = None,
+    artifact_dir: Annotated[
+        Path | None,
+        typer.Option(
+            "--artifact-dir",
+            help=(
+                "Directory containing spilled execution output artifacts to reload before grading."
+            ),
+        ),
+    ] = None,
+    concurrency: Annotated[
+        int | None,
+        typer.Option(
+            "--concurrency",
+            help="Override how many samples are graded concurrently.",
+        ),
+    ] = None,
+    min_pass_rate: Annotated[
+        float | None,
+        typer.Option(
+            "--min-pass-rate",
+            help=(
+                "Opt-in quality gate: minimum definitive pass rate in [0.0, 1.0]. "
+                "Exits 6 on breach."
+            ),
+        ),
+    ] = None,
+    max_failures: Annotated[
+        int | None,
+        typer.Option(
+            "--max-failures",
+            help="Opt-in quality gate: maximum definitive failures (>= 0). Exits 6 on breach.",
+        ),
+    ] = None,
+    allow_advisory_gate: Annotated[
+        bool,
+        typer.Option(
+            "--allow-advisory-gate",
+            help="Allow quality gates to evaluate advisory-only (hard_gate=False) grades.",
+        ),
+    ] = False,
+    debug: Annotated[bool, typer.Option("--debug", help="Show full tracebacks on error.")] = False,
+) -> None:
+    """Rescore a saved canonical run JSON file offline with a new grader and zero target calls."""
+
+    def _action() -> tuple[EvalRunResult, Path]:
+        validate_run_gates(min_pass_rate=min_pass_rate, max_failures=max_failures)
+        if concurrency is not None and concurrency < 1:
+            raise ManifestValidationError(
+                message=f"--concurrency must be >= 1, got {concurrency}",
+                context={"errors": ({"path": "concurrency", "message": "must be >= 1"},)},
+            )
+        if output is not None and output.resolve() == source.resolve():
+            raise ManifestValidationError(
+                message=(
+                    f"refusing to overwrite source run file in place ({source}); "
+                    "choose a different --output path"
+                ),
+                context={"errors": ({"path": "output", "message": "cannot equal source path"},)},
+            )
+        artifact_store: ArtifactStore | None = None
+        if artifact_dir is not None:
+            if not artifact_dir.is_dir():
+                raise ManifestValidationError(
+                    message=f"artifact directory does not exist: {artifact_dir}",
+                    context={
+                        "errors": ({"path": "artifact_dir", "message": "directory does not exist"},)
+                    },
+                )
+            artifact_store = ArtifactStore(artifact_dir)
+
+        source_run = load_run_result(source)
+        resolved_name, resolved_grader, compatibility_rules = _resolve_score_grader(
+            grader_name=grader,
+            manifest_path=manifest,
+            existing_compatibility_rules=source_run.manifest.baseline_compatibility_rules,
+        )
+        runner = EvalRunner(artifact_store=artifact_store)
+        rescored = asyncio.run(
+            runner.rescore(
+                source_run,
+                resolved_grader,
+                grader_name=resolved_name,
+                artifact_store=artifact_store,
+                concurrency=concurrency,
+                baseline_compatibility_rules=compatibility_rules,
+            )
+        )
+        destination = output if output is not None else source.parent / f"{rescored.run_id}.json"
+        if destination.resolve() == source.resolve():
+            raise ManifestValidationError(
+                message=(
+                    f"refusing to overwrite source run file in place ({source}); "
+                    "choose a different --output path"
+                ),
+                context={"errors": ({"path": "output", "message": "cannot equal source path"},)},
+            )
+        aggregates = build_report_aggregates(rescored)
+        redacted = apply_redaction(rescored, DEFAULT_REDACTION_POLICY)
+        written = REPORTER_FORMATS["json"]().write(redacted, destination, aggregates=aggregates)
+        return (rescored, written)
+
+    rescored, report_path = run_cli_command(_action, debug=debug)
+    summary = rescored.summary
+    console.print(
+        f"[bold]outcomes[/bold]: total={summary.total} passed={summary.passed} "
+        f"failed={summary.failed} partial={summary.partial} errors={summary.errors} "
+        f"timeouts={summary.timeouts} cancelled={summary.cancelled} "
+        f"abstained={summary.abstained} unavailable={summary.unavailable}"
+    )
+    console.print(safe_text(f"report: {report_path}"), soft_wrap=True)
+
+    if min_pass_rate is not None or max_failures is not None:
+        run_cli_command(
+            lambda: enforce_calibration_gating(rescored, allow_advisory_gate=allow_advisory_gate),
+            debug=debug,
+        )
+        gates_passed, verdicts = evaluate_run_gates(
+            rescored, min_pass_rate=min_pass_rate, max_failures=max_failures
+        )
+        for verdict in verdicts:
+            console.print(safe_text(verdict), soft_wrap=True)
+        if not gates_passed:
+            raise typer.Exit(code=int(ExitCode.QUALITY_GATE_FAILED))

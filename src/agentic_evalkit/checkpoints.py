@@ -54,6 +54,28 @@ def digest(value: object) -> str:
     return "sha256:" + hashlib.sha256(encoded.encode()).hexdigest()
 
 
+def execution_identity_digest(
+    manifest: EvalRunManifest,
+    dataset: ResolvedDataset,
+    samples: tuple[EvalSample, ...],
+) -> str:
+    """Hash all execution-determining inputs while excluding the grader."""
+    manifest_payload = manifest.model_dump(mode="json")
+    manifest_payload.pop("grader", None)
+    return digest(
+        {
+            "manifest": manifest_payload,
+            "dataset": dataset.model_dump(mode="json"),
+            "samples": [sample.model_dump(mode="json") for sample in samples],
+        }
+    )
+
+
+def grading_identity_digest(manifest: EvalRunManifest) -> str:
+    """Hash the grading identity separately so grader edits can reuse executions."""
+    return digest({"grader": manifest.grader})
+
+
 class ProcessLock:
     """An OS lock released even when the owner process crashes."""
 
@@ -212,11 +234,18 @@ class RunCheckpoint:
         self._worker: _CheckpointWorker | None = None
         self._proxy: _ConnectionProxy | None = None
         self._begun = False
+        self._grader_changed = False
+        self._grading_identity: str | None = None
         self._redaction_policy = CompiledRedactionPolicy.from_policy(DEFAULT_REDACTION_POLICY)
 
     @property
     def is_open(self) -> bool:
         return self._worker is not None
+
+    @property
+    def grader_changed(self) -> bool:
+        """Whether the resumed manifest's grading identity differs from the checkpoint."""
+        return self._grader_changed
 
     @property
     def connection(self) -> _ConnectionProxy:
@@ -281,6 +310,8 @@ class RunCheckpoint:
             self._worker = None
         self._proxy = None
         self._begun = False
+        self._grader_changed = False
+        self._grading_identity = None
         self._lock.__exit__()
 
     def _begin_op(
@@ -290,18 +321,37 @@ class RunCheckpoint:
         samples: tuple[EvalSample, ...],
     ) -> Callable[[sqlite3.Connection], None]:
         def _run(conn: sqlite3.Connection) -> None:
-            identity = digest(
-                {
-                    "manifest": manifest.model_dump(mode="json"),
-                    "dataset": dataset.model_dump(mode="json"),
-                    "samples": [sample.model_dump(mode="json") for sample in samples],
-                }
-            )
-            saved = conn.execute("SELECT value FROM metadata WHERE key='identity'").fetchone()
-            if saved is not None and saved[0] != identity:
-                raise DatasetIntegrityError(
-                    message="checkpoint inputs or provenance changed; start a new run"
-                )
+            exec_identity = execution_identity_digest(manifest, dataset, samples)
+            grade_identity = grading_identity_digest(manifest)
+            saved_exec = conn.execute(
+                "SELECT value FROM metadata WHERE key='execution_identity'"
+            ).fetchone()
+            saved_grade = conn.execute(
+                "SELECT value FROM metadata WHERE key='grading_identity'"
+            ).fetchone()
+            if saved_exec is not None:
+                if saved_exec[0] != exec_identity:
+                    raise DatasetIntegrityError(
+                        message="checkpoint execution inputs or provenance changed; start a new run"
+                    )
+                grader_changed = saved_grade is not None and saved_grade[0] != grade_identity
+            else:
+                saved_legacy = conn.execute(
+                    "SELECT value FROM metadata WHERE key='identity'"
+                ).fetchone()
+                if saved_legacy is not None:
+                    legacy_identity = digest(
+                        {
+                            "manifest": manifest.model_dump(mode="json"),
+                            "dataset": dataset.model_dump(mode="json"),
+                            "samples": [sample.model_dump(mode="json") for sample in samples],
+                        }
+                    )
+                    if saved_legacy[0] != legacy_identity:
+                        raise DatasetIntegrityError(
+                            message="checkpoint inputs or provenance changed; start a new run"
+                        )
+                grader_changed = False
             if len({sample.sample_id for sample in samples}) != len(samples):
                 raise ManifestValidationError(message="duplicate sample ids cannot be checkpointed")
             inflight = conn.execute(
@@ -315,9 +365,18 @@ class RunCheckpoint:
                     )
                 )
             with conn:
-                conn.execute("INSERT OR IGNORE INTO metadata VALUES ('identity', ?)", (identity,))
+                conn.execute(
+                    "INSERT OR IGNORE INTO metadata VALUES ('execution_identity', ?)",
+                    (exec_identity,),
+                )
+                conn.execute(
+                    "INSERT OR IGNORE INTO metadata VALUES ('grading_identity', ?)",
+                    (grade_identity,),
+                )
                 conn.execute("UPDATE attempts SET status='pending' WHERE status='running'")
             self._begun = True
+            self._grader_changed = grader_changed
+            self._grading_identity = grade_identity
 
         return _run
 
@@ -399,6 +458,56 @@ class RunCheckpoint:
 
     async def save_async(self, result: SampleResult) -> None:
         await self._call_async(self._save_op(result))
+
+    def _update_grade_op(self, result: SampleResult) -> Callable[[sqlite3.Connection], None]:
+        policy = self._redaction_policy
+
+        def _run(conn: sqlite3.Connection) -> None:
+            if not self._begun:
+                raise RuntimeError("begin must precede update_grade")
+            redacted = redact_sample(result, policy)
+            payload = redacted.model_dump_json()
+            with conn:
+                cursor = conn.execute(
+                    "UPDATE attempts SET payload=?, checksum=? "
+                    "WHERE sample_id=? AND attempt=? AND status='completed'",
+                    (payload, digest(payload), result.sample.sample_id, result.execution.attempt),
+                )
+                if cursor.rowcount != 1:
+                    raise DatasetIntegrityError(
+                        message="checkpoint attempt is not completed and cannot be re-graded"
+                    )
+
+        return _run
+
+    def update_grade(self, result: SampleResult) -> None:
+        """Persist a re-graded payload for an already-completed checkpoint attempt."""
+        self._call(self._update_grade_op(result))
+
+    async def update_grade_async(self, result: SampleResult) -> None:
+        """Async counterpart to :meth:`update_grade`."""
+        await self._call_async(self._update_grade_op(result))
+
+    def _commit_grading_identity_op(self) -> Callable[[sqlite3.Connection], None]:
+        def _run(conn: sqlite3.Connection) -> None:
+            if not self._begun or self._grading_identity is None:
+                raise RuntimeError("begin must precede commit_grading_identity")
+            with conn:
+                conn.execute(
+                    "INSERT OR REPLACE INTO metadata VALUES ('grading_identity', ?)",
+                    (self._grading_identity,),
+                )
+            self._grader_changed = False
+
+        return _run
+
+    def commit_grading_identity(self) -> None:
+        """Record the active grading identity once all re-grading has succeeded."""
+        self._call(self._commit_grading_identity_op())
+
+    async def commit_grading_identity_async(self) -> None:
+        """Async counterpart to :meth:`commit_grading_identity`."""
+        await self._call_async(self._commit_grading_identity_op())
 
     def flush(self) -> None:
         self._call(lambda _conn: None)

@@ -25,14 +25,18 @@ it.
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import contextlib
+import json
+import re
 import warnings
 from collections.abc import AsyncIterator, Callable, Mapping
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Protocol, cast, runtime_checkable
 from uuid import uuid4
 
+from agentic_evalkit.artifacts import ArtifactRef, ArtifactStore
 from agentic_evalkit.errors import (
     GraderError,
     JsonValue,
@@ -77,7 +81,8 @@ from agentic_evalkit.redaction import DEFAULT_REDACTION_POLICY, RedactionPolicy,
 from agentic_evalkit.selection import parse_filter, planned_total_samples
 
 if TYPE_CHECKING:
-    from agentic_evalkit.artifacts import ArtifactRef, ArtifactStore
+    from pydantic import JsonValue as ModelJsonValue
+
     from agentic_evalkit.checkpoints import RunCheckpoint
     from agentic_evalkit.ports.graders import Grader
     from agentic_evalkit.ports.targets import ExecutionTarget
@@ -99,6 +104,39 @@ _LARGE_OUTPUT_THRESHOLD_BYTES = 8192
 #: to judge candidate output, so one raising sample can neither leak a secret
 #: nor bloat the stored result with an unbounded message.
 _MAX_ERROR_MESSAGE_CHARS = 8192
+
+_OUTPUT_REF_DIGEST_RE = re.compile(r"sha256:[0-9a-f]{64}\Z")
+_MAX_EVIDENCE_REF_CHARS = 128
+
+
+def _bounded_output_ref(value: object) -> str:
+    text = str(value)
+    if len(text) <= _MAX_EVIDENCE_REF_CHARS:
+        return text
+    return text[:_MAX_EVIDENCE_REF_CHARS] + "...[truncated]"
+
+
+def _decode_spilled_output(raw_bytes: bytes) -> dict[str, JsonValue] | None:
+    """Decode spilled artifact bytes back into an execution output mapping.
+
+    Accepts canonical JSON objects as well as Python dict literals written by
+    ``str(execution.output)`` during ``_prepare_spill_payload``.
+    """
+    try:
+        text = raw_bytes.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    try:
+        parsed: object = json.loads(text)
+    except json.JSONDecodeError:
+        try:
+            parsed = ast.literal_eval(text)
+        except (SyntaxError, ValueError):
+            return None
+    if not isinstance(parsed, dict):
+        return None
+    return cast("dict[str, JsonValue]", parsed)
+
 
 EventSink = Callable[[RunEvent], None]
 
@@ -377,11 +415,11 @@ class EvalRunner:
     def __init__(
         self,
         *,
-        catalog: _CatalogProtocol,
-        adapters: Mapping[str, _PrepareAdapter],
-        targets: Mapping[str, ExecutionTarget],
-        graders: Mapping[str, Grader],
-        artifact_store: ArtifactStore,
+        catalog: _CatalogProtocol | None = None,
+        adapters: Mapping[str, _PrepareAdapter] | None = None,
+        targets: Mapping[str, ExecutionTarget] | None = None,
+        graders: Mapping[str, Grader] | None = None,
+        artifact_store: ArtifactStore | None = None,
         clock: ClockFactory = _default_clock,
         id_factory: IdFactory = _default_id_factory,
         redaction_policy: RedactionPolicy = DEFAULT_REDACTION_POLICY,
@@ -392,9 +430,9 @@ class EvalRunner:
                 "pass RedactionPolicy() to turn redaction off."
             )
         self._catalog = catalog
-        self._adapters = dict(adapters)
-        self._targets = dict(targets)
-        self._graders = dict(graders)
+        self._adapters = dict(adapters) if adapters else {}
+        self._targets = dict(targets) if targets else {}
+        self._graders = dict(graders) if graders else {}
         self._artifact_store = artifact_store
         self._clock = clock
         self._id_factory = id_factory
@@ -444,6 +482,10 @@ class EvalRunner:
         same run.
         """
         sink: EventSink = event_sink if event_sink is not None else _noop_sink
+        if self._catalog is None:
+            raise ManifestValidationError(message="EvalRunner.run requires a dataset catalog")
+        if self._artifact_store is None:
+            raise ManifestValidationError(message="EvalRunner.run requires an artifact_store")
         self._validate_manifest(manifest)
 
         run_id = checkpoint.run_id if checkpoint is not None else self._id_factory()
@@ -499,6 +541,266 @@ class EvalRunner:
             finished_at=finished_at,
             halt_reason=halt_reason,
         )
+
+    async def rescore(
+        self,
+        run_result: EvalRunResult,
+        grader: Grader,
+        *,
+        grader_name: str | None = None,
+        artifact_store: ArtifactStore | None = None,
+        concurrency: int | None = None,
+        baseline_compatibility_rules: Mapping[str, ModelJsonValue] | None = None,
+        event_sink: EventSink | None = None,
+    ) -> EvalRunResult:
+        """Offline re-grade a saved ``EvalRunResult`` without invoking any target.
+
+        Only samples whose execution status is ``ExecutionStatus.COMPLETED`` are
+        graded via :meth:`_grade_isolated`. Every non-``COMPLETED`` execution
+        (``ERROR``, ``TIMEOUT``, ``CANCELLED``, ``FAILED``) is preserved
+        untouched with ``grade=None``.
+        """
+        effective_concurrency = (
+            concurrency if concurrency is not None else run_result.manifest.concurrency
+        )
+        if effective_concurrency < 1:
+            raise ManifestValidationError(
+                message=f"concurrency must be >= 1, got {effective_concurrency}",
+                context={"concurrency": effective_concurrency},
+            )
+
+        resolved_grader_name = (
+            grader_name
+            if grader_name is not None
+            else str(getattr(grader, "name", run_result.manifest.grader))
+        )
+        manifest_updates: dict[str, object] = {"grader": resolved_grader_name}
+        if baseline_compatibility_rules is not None:
+            manifest_updates["baseline_compatibility_rules"] = dict(baseline_compatibility_rules)
+        updated_manifest = run_result.manifest.model_copy(update=manifest_updates)
+
+        sink: EventSink = event_sink if event_sink is not None else _noop_sink
+        run_id = self._id_factory()
+        started_at = self._clock()
+        sink(
+            RunStarted(
+                run_id=run_id,
+                run_name=updated_manifest.run_name,
+                total_samples=len(run_result.samples),
+                started_at=started_at,
+            )
+        )
+
+        store = artifact_store if artifact_store is not None else self._artifact_store
+        semaphore = asyncio.Semaphore(effective_concurrency)
+        rescored: list[SampleResult | None] = [None] * len(run_result.samples)
+
+        async def _rescore_one(index: int, prior: SampleResult) -> None:
+            async with semaphore:
+                if prior.execution.status is not ExecutionStatus.COMPLETED:
+                    rescored[index] = SampleResult(
+                        sample=prior.sample,
+                        execution=prior.execution,
+                        grade=None,
+                    )
+                    return
+
+                grade = await self._grade_saved_execution(
+                    sample=prior.sample,
+                    execution=prior.execution,
+                    grader=grader,
+                    grader_name=resolved_grader_name,
+                    artifact_store=store,
+                )
+                sink(
+                    GradeCompleted(
+                        run_id=run_id,
+                        sample_id=prior.sample.sample_id,
+                        attempt=prior.execution.attempt,
+                        status=grade.status,
+                        completed_at=self._clock(),
+                    )
+                )
+                rescored[index] = SampleResult(
+                    sample=prior.sample,
+                    execution=prior.execution,
+                    grade=grade,
+                )
+
+        try:
+            async with asyncio.TaskGroup() as group:
+                for index, prior in enumerate(run_result.samples):
+                    group.create_task(_rescore_one(index, prior))
+            final_samples = [item for item in rescored if item is not None]
+            summary = _summarize(final_samples)
+            finished_at = self._clock()
+            sink(RunCompleted(run_id=run_id, total_samples=summary.total, finished_at=finished_at))
+        except BaseException as error:
+            self._emit_run_failed(sink, run_id=run_id, error=error)
+            raise
+
+        return EvalRunResult(
+            run_id=run_id,
+            parent_run_id=run_result.run_id,
+            manifest=updated_manifest,
+            resolved_dataset=run_result.resolved_dataset,
+            samples=tuple(final_samples),
+            summary=summary,
+            started_at=started_at,
+            finished_at=finished_at,
+            halt_reason=run_result.halt_reason,
+        )
+
+    async def _grade_saved_execution(
+        self,
+        *,
+        sample: EvalSample,
+        execution: NormalizedExecutionResult,
+        grader: Grader,
+        grader_name: str,
+        artifact_store: ArtifactStore | None,
+    ) -> GradeResult:
+        """Reload a spilled output if needed and grade ``execution`` with ``_grade_isolated``."""
+        execution_for_grading, unavailable_grade = await self._resolve_execution_for_grading(
+            sample=sample,
+            execution=execution,
+            artifact_store=artifact_store,
+            grader_name=grader_name,
+        )
+        if unavailable_grade is not None:
+            return unavailable_grade
+        if execution_for_grading is None:
+            raise RuntimeError("execution_for_grading unexpectedly None without grade")
+        return await self._grade_isolated(
+            sample=sample,
+            execution=execution_for_grading,
+            grader=grader,
+            grader_name=grader_name,
+        )
+
+    async def _resolve_execution_for_grading(
+        self,
+        *,
+        sample: EvalSample,
+        execution: NormalizedExecutionResult,
+        artifact_store: ArtifactStore | None,
+        grader_name: str,
+    ) -> tuple[NormalizedExecutionResult | None, GradeResult | None]:
+        """Prepare a saved ``COMPLETED`` execution for grading, reloading spilled blobs if needed.
+
+        Never silently grades ``output=None`` when the output was lost to a spill
+        error or moved to an ``output_ref`` artifact that cannot be loaded.
+        """
+        if execution.output is not None:
+            return (execution, None)
+
+        if is_output_spill_error_record(execution.artifacts.get(OUTPUT_SPILL_ERROR_KEY)):
+            return (
+                None,
+                GradeResult(
+                    sample_id=sample.sample_id,
+                    grader=grader_name,
+                    status=GradeStatus.ERROR,
+                    score=None,
+                    hard_gate=False,
+                    evidence={
+                        "reason": (
+                            "execution output was lost during artifact spill "
+                            "(artifacts.output_spill_error) and cannot be rescored"
+                        ),
+                        "output_spill_error": True,
+                    },
+                    created_at=self._clock(),
+                ),
+            )
+
+        if OUTPUT_REF_KEY in execution.artifacts:
+            raw_ref = execution.artifacts[OUTPUT_REF_KEY]
+            quoted_ref = _bounded_output_ref(raw_ref)
+            if artifact_store is None:
+                return (
+                    None,
+                    GradeResult(
+                        sample_id=sample.sample_id,
+                        grader=grader_name,
+                        status=GradeStatus.ERROR,
+                        score=None,
+                        hard_gate=False,
+                        evidence={
+                            "reason": (
+                                f"execution output was spilled to artifact {quoted_ref}; "
+                                "provide --artifact-dir to reload it before scoring"
+                            ),
+                            "missing_artifact": True,
+                            "output_ref": quoted_ref,
+                        },
+                        created_at=self._clock(),
+                    ),
+                )
+            if not isinstance(raw_ref, str) or not _OUTPUT_REF_DIGEST_RE.fullmatch(raw_ref):
+                return (
+                    None,
+                    GradeResult(
+                        sample_id=sample.sample_id,
+                        grader=grader_name,
+                        status=GradeStatus.ERROR,
+                        score=None,
+                        hard_gate=False,
+                        evidence={
+                            "reason": f"invalid artifact reference {quoted_ref}",
+                            "missing_artifact": True,
+                            "output_ref": quoted_ref,
+                        },
+                        created_at=self._clock(),
+                    ),
+                )
+            ref = ArtifactRef(digest=raw_ref, media_type="application/json", byte_count=0)
+            try:
+                raw_bytes = await asyncio.to_thread(artifact_store.read, ref)
+            except OSError as error:
+                return (
+                    None,
+                    GradeResult(
+                        sample_id=sample.sample_id,
+                        grader=grader_name,
+                        status=GradeStatus.ERROR,
+                        score=None,
+                        hard_gate=False,
+                        evidence={
+                            "reason": (
+                                f"spilled artifact {quoted_ref} could not be read: "
+                                f"{self._safe_error_message(error)}"
+                            ),
+                            "missing_artifact": True,
+                            "output_ref": quoted_ref,
+                        },
+                        created_at=self._clock(),
+                    ),
+                )
+            restored_output = _decode_spilled_output(raw_bytes)
+            if restored_output is None:
+                return (
+                    None,
+                    GradeResult(
+                        sample_id=sample.sample_id,
+                        grader=grader_name,
+                        status=GradeStatus.ERROR,
+                        score=None,
+                        hard_gate=False,
+                        evidence={
+                            "reason": (
+                                f"spilled artifact {quoted_ref} could not be decoded "
+                                "as an execution output object"
+                            ),
+                            "missing_artifact": True,
+                            "output_ref": quoted_ref,
+                        },
+                        created_at=self._clock(),
+                    ),
+                )
+            return (execution.model_copy(update={"output": restored_output}), None)
+
+        return (execution, None)
 
     def _emit_run_failed(self, sink: EventSink, *, run_id: str, error: BaseException) -> None:
         """Send one ``RunFailed`` event: ``run_id`` was aborted by an infrastructure failure.
@@ -582,6 +884,8 @@ class EvalRunner:
         execution starts and could otherwise finish samples in a different
         order than they started in.
         """
+        if self._catalog is None:
+            raise ManifestValidationError(message="EvalRunner.run requires a dataset catalog")
         adapter = self._adapters[manifest.adapter]
         selection = manifest.selection
         if not selection.sample_ids and selection.filter is None:
@@ -686,6 +990,7 @@ class EvalRunner:
         ]
         results: list[SampleResult | None] = [None] * len(attempt_plan)
         completed = await checkpoint.completed_async() if checkpoint is not None else {}
+        regrade_completed = checkpoint is not None and checkpoint.grader_changed
         controller: RunLimitController | None = None
         if limits is not None and limits.is_active:
             controller = RunLimitController(
@@ -703,7 +1008,37 @@ class EvalRunner:
         async def _run_one(index: int, sample: EvalSample, attempt: int) -> None:
             async with semaphore:
                 if (sample.sample_id, attempt) in completed:
-                    results[index] = completed[sample.sample_id, attempt]
+                    prior = completed[sample.sample_id, attempt]
+                    if not regrade_completed:
+                        results[index] = prior
+                        return
+                    if prior.execution.status is not ExecutionStatus.COMPLETED:
+                        regraded = SampleResult(
+                            sample=prior.sample, execution=prior.execution, grade=None
+                        )
+                    else:
+                        grade = await self._grade_saved_execution(
+                            sample=prior.sample,
+                            execution=prior.execution,
+                            grader=grader,
+                            grader_name=manifest.grader,
+                            artifact_store=self._artifact_store,
+                        )
+                        sink(
+                            GradeCompleted(
+                                run_id=run_id,
+                                sample_id=prior.sample.sample_id,
+                                attempt=prior.execution.attempt,
+                                status=grade.status,
+                                completed_at=self._clock(),
+                            )
+                        )
+                        regraded = SampleResult(
+                            sample=prior.sample, execution=prior.execution, grade=grade
+                        )
+                    results[index] = regraded
+                    if checkpoint is not None:
+                        await checkpoint.update_grade_async(regraded)
                     return
                 if controller is not None:
                     halted, limit_event = controller.check_before_start()
@@ -735,6 +1070,9 @@ class EvalRunner:
         async with asyncio.TaskGroup() as group:
             for index, (sample, attempt) in enumerate(attempt_plan):
                 group.create_task(_run_one(index, sample, attempt))
+
+        if checkpoint is not None and regrade_completed:
+            await checkpoint.commit_grading_identity_async()
 
         completed_results = [result for result in results if result is not None]
         halt_reason = controller.halt_reason() if controller is not None else None
@@ -1278,6 +1616,8 @@ class EvalRunner:
         specific bytes that are actually about to leave memory and be
         written to disk as a stored artifact.
         """
+        if self._artifact_store is None:
+            raise ManifestValidationError(message="EvalRunner.run requires an artifact_store")
         prepared = self._prepare_spill_payload(execution)
         if prepared is None:
             return execution
@@ -1295,6 +1635,8 @@ class EvalRunner:
         Small outputs (at or below ``_LARGE_OUTPUT_THRESHOLD_BYTES``) return
         immediately on the fast path without scheduling a thread-pool hop.
         """
+        if self._artifact_store is None:
+            raise ManifestValidationError(message="EvalRunner.run requires an artifact_store")
         prepared = self._prepare_spill_payload(execution)
         if prepared is None:
             return execution

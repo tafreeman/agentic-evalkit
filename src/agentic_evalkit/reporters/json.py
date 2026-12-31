@@ -34,7 +34,7 @@ if TYPE_CHECKING:
 def _provenance(run: EvalRunResult) -> dict[str, JsonValue]:
     manifest = run.manifest
     resolved = run.resolved_dataset
-    return {
+    provenance: dict[str, JsonValue] = {
         "dataset_id": resolved.dataset_id,
         "dataset_revision": resolved.revision,
         "config": resolved.config,
@@ -45,6 +45,9 @@ def _provenance(run: EvalRunResult) -> dict[str, JsonValue]:
         "environment_fingerprint": manifest.environment_fingerprint,
         "code_fingerprint": manifest.code_fingerprint,
     }
+    if run.parent_run_id is not None:
+        provenance["parent_run_id"] = run.parent_run_id
+    return provenance
 
 
 def _default_generated_at() -> str:
@@ -89,6 +92,8 @@ def build_envelope(
         "finished_at": run.finished_at.isoformat() if run.finished_at is not None else None,
         "generated_at": generated_at if generated_at is not None else _default_generated_at(),
     }
+    if run.parent_run_id is not None:
+        envelope["parent_run_id"] = run.parent_run_id
     if run.halt_reason is not None:
         envelope["halt_reason"] = cast("JsonValue", run.halt_reason.model_dump(mode="json"))
     if aggregates is not None:

@@ -91,11 +91,59 @@ def test_inflight_work_requires_explicit_retry(tmp_path: Path) -> None:
         assert store.completed() == {}
 
 
-def test_changed_manifest_refuses_resume(tmp_path: Path) -> None:
+def test_changed_execution_inputs_refuse_resume(tmp_path: Path) -> None:
     with RunCheckpoint(tmp_path) as store:
         _begin(store)
+    for update in (
+        {"target_name": "other-target"},
+        {"attempts": 2, "sampling": _manifest().sampling.model_copy(update={"attempts": 2})},
+        {"sampling": _manifest().sampling.model_copy(update={"seed": 99})},
+    ):
+        with RunCheckpoint(tmp_path, resume=True) as store, pytest.raises(DatasetIntegrityError):
+            _begin(store, _manifest().model_copy(update=update))
     with RunCheckpoint(tmp_path, resume=True) as store, pytest.raises(DatasetIntegrityError):
-        _begin(store, _manifest().model_copy(update={"grader": "different"}))
+        store.begin(
+            _manifest(),
+            ResolvedDataset(dataset_id="data", revision="sha256:changed"),
+            (_sample(),),
+        )
+
+
+def test_changed_grader_allows_resume_and_regrade_persistence(tmp_path: Path) -> None:
+    with RunCheckpoint(tmp_path) as store:
+        _begin(store)
+        assert not store.grader_changed
+        store.start("case", 1)
+        store.save(_result())
+
+    updated_manifest = _manifest().model_copy(update={"grader": "different"})
+    with RunCheckpoint(tmp_path, resume=True) as store:
+        _begin(store, updated_manifest)
+        assert store.grader_changed
+        prior = store.completed()["case", 1]
+        regraded = prior.model_copy(
+            update={
+                "grade": GradeResult(
+                    sample_id="case",
+                    grader="different",
+                    status=GradeStatus.PASS,
+                    score=1.0,
+                    evidence={"token": "sk-abcdefghijklmnopqrstuv"},
+                    created_at=datetime.now(UTC),
+                )
+            }
+        )
+        store.update_grade(regraded)
+        store.commit_grading_identity()
+        assert not store.grader_changed
+
+    with RunCheckpoint(tmp_path, resume=True) as store:
+        _begin(store, updated_manifest)
+        assert not store.grader_changed
+        saved = store.completed()["case", 1]
+        assert saved.grade is not None
+        assert saved.grade.grader == "different"
+        assert "abcdefghijklmnopqrstuv" not in saved.model_dump_json()
 
 
 def test_existing_checkpoint_requires_resume(tmp_path: Path) -> None:

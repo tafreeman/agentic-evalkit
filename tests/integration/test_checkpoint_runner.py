@@ -246,3 +246,115 @@ async def test_checkpoint_writes_do_not_block_concurrent_event_loop_heartbeat(
         t for t in threading.enumerate() if t.name == "agentic-evalkit-checkpoint-writer"
     ]
     assert writer_threads == []
+
+
+class _CountingTarget:
+    def __init__(self, *, fail_sample_id: str | None = None) -> None:
+        self.calls: list[str] = []
+        self._fail_sample_id = fail_sample_id
+
+    async def execute(
+        self, sample: EvalSample, *, attempt: int, timeout_seconds: float | None
+    ) -> NormalizedExecutionResult:
+        self.calls.append(sample.sample_id)
+        now = datetime.now(UTC)
+        if sample.sample_id == self._fail_sample_id:
+            return NormalizedExecutionResult(
+                sample_id=sample.sample_id,
+                attempt=attempt,
+                status=ExecutionStatus.TIMEOUT,
+                output=None,
+                started_at=now,
+                finished_at=now,
+            )
+        return NormalizedExecutionResult(
+            sample_id=sample.sample_id,
+            attempt=attempt,
+            status=ExecutionStatus.COMPLETED,
+            output={"answer": sample.reference},
+            started_at=now,
+            finished_at=now,
+        )
+
+
+class _TaggedGrader:
+    def __init__(self, name: str, *, status: GradeStatus, score: float) -> None:
+        self.name = name
+        self._status = status
+        self._score = score
+        self.calls: list[str] = []
+
+    async def grade(self, sample: EvalSample, execution: NormalizedExecutionResult) -> GradeResult:
+        self.calls.append(sample.sample_id)
+        return GradeResult(
+            sample_id=sample.sample_id,
+            grader=self.name,
+            status=self._status,
+            score=self._score,
+            created_at=datetime.now(UTC),
+        )
+
+
+@pytest.mark.asyncio
+async def test_checkpoint_resume_with_changed_grader_reuses_executions(tmp_path: Path) -> None:
+    checkpoint_dir = tmp_path / "checkpoint"
+    artifacts_dir = tmp_path / "artifacts"
+
+    target_a = _CountingTarget(fail_sample_id="two")
+    grader_a = _TaggedGrader("grader-a", status=GradeStatus.PASS, score=1.0)
+    runner_a = EvalRunner(
+        catalog=_Catalog(),
+        adapters={"fixture": _Adapter()},
+        targets={"fixture": target_a},
+        graders={"grader-a": grader_a},
+        artifact_store=ArtifactStore(artifacts_dir),
+    )
+    manifest_a = _manifest().model_copy(update={"grader": "grader-a"})
+    with RunCheckpoint(checkpoint_dir) as checkpoint:
+        result_a = await runner_a.run(manifest_a, checkpoint=checkpoint)
+
+    assert target_a.calls == ["one", "two"]
+    assert grader_a.calls == ["one"]
+    assert result_a.summary.passed == 1
+    assert result_a.summary.timeouts == 1
+
+    # Resume with grader B: zero target calls, COMPLETED sample re-graded, TIMEOUT untouched.
+    target_b = _CountingTarget(fail_sample_id="two")
+    grader_b = _TaggedGrader("grader-b", status=GradeStatus.FAIL, score=0.0)
+    runner_b = EvalRunner(
+        catalog=_Catalog(),
+        adapters={"fixture": _Adapter()},
+        targets={"fixture": target_b},
+        graders={"grader-b": grader_b},
+        artifact_store=ArtifactStore(artifacts_dir),
+    )
+    manifest_b = _manifest().model_copy(update={"grader": "grader-b"})
+    with RunCheckpoint(checkpoint_dir, resume=True) as checkpoint:
+        result_b = await runner_b.run(manifest_b, checkpoint=checkpoint)
+
+    assert target_b.calls == []
+    assert grader_b.calls == ["one"]
+    assert result_b.summary.failed == 1
+    assert result_b.summary.timeouts == 1
+    by_id = {item.sample.sample_id: item for item in result_b.samples}
+    assert by_id["one"].grade is not None
+    assert by_id["one"].grade.grader == "grader-b"
+    assert by_id["one"].grade.status is GradeStatus.FAIL
+    assert by_id["two"].execution.status is ExecutionStatus.TIMEOUT
+    assert by_id["two"].grade is None
+
+    # Resuming again with grader B skips both execution and grading.
+    grader_b_repeat = _TaggedGrader("grader-b", status=GradeStatus.PASS, score=1.0)
+    runner_b_repeat = EvalRunner(
+        catalog=_Catalog(),
+        adapters={"fixture": _Adapter()},
+        targets={"fixture": target_b},
+        graders={"grader-b": grader_b_repeat},
+        artifact_store=ArtifactStore(artifacts_dir),
+    )
+    with RunCheckpoint(checkpoint_dir, resume=True) as checkpoint:
+        result_repeat = await runner_b_repeat.run(manifest_b, checkpoint=checkpoint)
+
+    assert target_b.calls == []
+    assert grader_b_repeat.calls == []
+    assert result_repeat.summary.failed == 1
