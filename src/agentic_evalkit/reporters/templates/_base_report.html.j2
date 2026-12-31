@@ -429,6 +429,21 @@
     }
   }
 
+  function compactStringify(val) {
+    if (val === null || val === undefined) {
+      return "";
+    }
+    if (typeof val === "string") {
+      return val;
+    }
+    try {
+      var text = JSON.stringify(val);
+      return text === undefined ? "" : text;
+    } catch (_err) {
+      return String(val);
+    }
+  }
+
   function formatOutputText(outputObj) {
     if (outputObj === null || outputObj === undefined) {
       return "-";
@@ -558,7 +573,26 @@
     var activeFilter = "all";
     var searchQuery = "";
     var sortSpec = "default";
+    var appliedSortSpec = "default";
+    var orderedRows = rows.slice();
     var expandedDrawers = {};
+    var searchCache = Object.create(null);
+    var searchDebounceMs = 150;
+    var searchTimer = null;
+
+    function cancelPendingSearch() {
+      if (searchTimer !== null) {
+        window.clearTimeout(searchTimer);
+        searchTimer = null;
+      }
+    }
+
+    function getSearchHaystack(row, idx) {
+      if (searchCache[idx] === undefined) {
+        searchCache[idx] = config.buildSearchHaystack(row, idx);
+      }
+      return searchCache[idx];
+    }
 
     function toggleRow(row) {
       var idx = Number(row.getAttribute(indexAttr));
@@ -578,26 +612,41 @@
     }
 
     function renderTable() {
-      var ordered = rows.slice().sort(function (a, b) {
-        return config.compareRows(a, b, sortSpec);
-      });
+      cancelPendingSearch();
+      var needsReorder = sortSpec !== appliedSortSpec;
+      if (needsReorder) {
+        orderedRows = rows.slice().sort(function (a, b) {
+          return config.compareRows(a, b, sortSpec);
+        });
+        appliedSortSpec = sortSpec;
+      }
+
       var visible = 0;
       var query = searchQuery.trim().toLowerCase();
+      var fragment = needsReorder ? document.createDocumentFragment() : null;
 
-      ordered.forEach(function (row) {
+      orderedRows.forEach(function (row) {
         var idx = Number(row.getAttribute(indexAttr));
         var show = config.matchesFilter(row, activeFilter) &&
-          (!query || (config.searchCache[idx] && config.searchCache[idx].indexOf(query) !== -1));
+          (!query || getSearchHaystack(row, idx).indexOf(query) !== -1);
         row.classList.toggle("is-hidden", !show);
-        tbody.appendChild(row);
+        if (fragment) {
+          fragment.appendChild(row);
+        }
         if (expandedDrawers[idx]) {
           expandedDrawers[idx].classList.toggle("is-hidden", !show);
-          tbody.appendChild(expandedDrawers[idx]);
+          if (fragment) {
+            fragment.appendChild(expandedDrawers[idx]);
+          }
         }
         if (show) {
           visible += 1;
         }
       });
+
+      if (fragment) {
+        tbody.appendChild(fragment);
+      }
 
       if (visibleCountEl) {
         visibleCountEl.textContent = "Showing " + visible + " of " + rows.length + " " + config.countUnit;
@@ -629,7 +678,15 @@
     if (searchInput) {
       searchInput.addEventListener("input", function () {
         searchQuery = searchInput.value || "";
-        renderTable();
+        cancelPendingSearch();
+        if (searchQuery.trim() === "") {
+          renderTable();
+          return;
+        }
+        searchTimer = window.setTimeout(function () {
+          searchTimer = null;
+          renderTable();
+        }, searchDebounceMs);
       });
     }
 
