@@ -36,6 +36,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `run --resume --retry-errors` and `experiments resume --retry-errors` run
   again only the attempts that hit an error or a timeout, and keep every graded
   one. The old error leaves the checkpoint when its attempt is queued again.
+- `run` takes `--shuffle` and `--shuffle-seed`, and a manifest takes
+  `selection.shuffle` and `selection.shuffle_seed`, so a run with `--limit` can
+  draw the same random subset each time. Without a seed it uses `sampling.seed`,
+  then 0. Shuffling reads the whole dataset first.
 
 ### Changed
 
@@ -48,8 +52,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   or fails if the expression is not valid. A negative `offset` or `limit` is
   also an error.
 - A checkpoint written by an earlier version cannot be resumed, because the
-  manifest it is checked against has gained `selection.sample_ids`. Finish the
-  run with the version that started it, or start again in a new folder.
+  manifest it is checked against has gained `selection.sample_ids`,
+  `selection.shuffle` and `selection.shuffle_seed`. Finish the run with the
+  version that started it, or start again in a new folder.
 
 ### Fixed
 
