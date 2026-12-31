@@ -203,7 +203,7 @@
         <option value="latency_delta:desc">Sort: Latency delta desc</option>
         <option value="cost_delta:desc">Sort: Cost delta desc</option>
       </select>
-      <span id="visible-count" class="visible-count">Showing {{ diff_rows|length }} of {{ diff_rows|length }} entries</span>
+      <span id="visible-count" class="visible-count" role="status" aria-live="polite" aria-atomic="true">Showing {{ diff_rows|length }} of {{ diff_rows|length }} entries</span>
     </div>
   </section>
 

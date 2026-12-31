@@ -447,3 +447,54 @@ def test_sample_row_excludes_unused_serialized_fields(
     assert row["has_error"] is True
     assert isinstance(row["output_preview"], str)
     assert row["output_preview"].endswith("...")
+
+
+def test_html_reports_include_wcag_control_contrast_reflow_and_live_status_region(
+    tmp_path: Path, pass_error_timeout_and_provenance_run: EvalRunResult
+) -> None:
+    from agentic_evalkit.reporters import HtmlComparisonReporter
+    from agentic_evalkit.stats import compare_runs
+
+    run = pass_error_timeout_and_provenance_run
+    single_html = (
+        HtmlReporter()
+        .write(run, tmp_path / "run.html", generated_at="fixed")
+        .read_text(encoding="utf-8")
+    )
+
+    right = run.model_copy(update={"run_id": "run-002"})
+    comparison = compare_runs(run, right, bootstrap_samples=200, seed=7)
+    compare_html = (
+        HtmlComparisonReporter()
+        .write(run, right, comparison, tmp_path / "diff.html", generated_at="fixed")
+        .read_text(encoding="utf-8")
+    )
+
+    for content in (single_html, compare_html):
+        # SC 1.4.11: dedicated control border token applied to interactive toolbar controls
+        assert "--border: #c5c6cb;" in content
+        assert "--border-control: #767676;" in content
+        assert re.search(
+            r"\.filter-button\s*\{[^}]*border:\s*1px solid var\(--border-control\);", content
+        )
+        assert re.search(
+            r"\.search-input\s*\{[^}]*border:\s*1px solid var\(--border-control\);", content
+        )
+        assert re.search(
+            r"\.sort-select\s*\{[^}]*border:\s*1px solid var\(--border-control\);", content
+        )
+        assert ".search-input:focus, .sort-select:focus" in content
+
+        # SC 1.4.10: viewport-clamped sticky drawer inside .table-scroll with wrapping
+        assert "container-type: inline-size;" in content
+        assert "position: sticky;" in content
+        assert "max-width: 100cqi;" in content
+        assert "overflow-wrap: anywhere;" in content
+
+        # SC 4.1.3: polite atomic live region on #visible-count with 300ms search debounce
+        assert (
+            '<span id="visible-count" class="visible-count" role="status" '
+            'aria-live="polite" aria-atomic="true">'
+        ) in content
+        assert "SEARCH_ANNOUNCE_DEBOUNCE_MS = 300;" in content
+        assert "renderTable({ debounceCount: SEARCH_ANNOUNCE_DEBOUNCE_MS });" in content

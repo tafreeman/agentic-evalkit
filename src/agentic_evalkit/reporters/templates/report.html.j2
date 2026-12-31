@@ -122,7 +122,7 @@
   .telemetry-strip strong { color: var(--text); font-weight: 600; }
   .kv-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(min(220px, 100%), 1fr));
     gap: 10px;
   }
   .kv-card {
@@ -292,7 +292,7 @@
         <option value="cost:desc">Sort: Cost desc</option>
         <option value="cost:asc">Sort: Cost asc</option>
       </select>
-      <span id="visible-count" class="visible-count">Showing {{ sample_rows|length }} of {{ sample_rows|length }} samples</span>
+      <span id="visible-count" class="visible-count" role="status" aria-live="polite" aria-atomic="true">Showing {{ sample_rows|length }} of {{ sample_rows|length }} samples</span>
     </div>
   </section>
 

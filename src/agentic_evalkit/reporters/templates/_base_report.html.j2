@@ -11,7 +11,9 @@
     --surface-subtle: #f7f9ff;
     --surface-hover: #e7eff9;
     --border: #c5c6cb;
+    --border-control: #767676;
     --border-soft: #dbe3ee;
+    --page-gutter: 24px;
     --text: #151c24;
     --text-muted: #45474b;
     --primary: #090d12;
@@ -47,7 +49,7 @@
   main {
     max-width: 1440px;
     margin: 0 auto;
-    padding: 20px 24px 48px;
+    padding: 20px var(--page-gutter) 48px;
   }
   .header-top {
     display: flex;
@@ -150,7 +152,7 @@
     height: 28px;
     padding: 0 11px;
     border-radius: 999px;
-    border: 1px solid var(--border);
+    border: 1px solid var(--border-control);
     background: var(--bg);
     color: var(--text-muted);
     font-family: var(--font-sans);
@@ -191,7 +193,7 @@
     height: 32px;
     width: 290px;
     padding: 0 10px 0 30px;
-    border: 1px solid var(--border);
+    border: 1px solid var(--border-control);
     border-radius: 6px;
     background: var(--bg);
     color: var(--text);
@@ -205,7 +207,7 @@
   .sort-select {
     height: 32px;
     padding: 0 10px;
-    border: 1px solid var(--border);
+    border: 1px solid var(--border-control);
     border-radius: 6px;
     background: var(--bg);
     color: var(--text);
@@ -228,6 +230,7 @@
   }
   .table-scroll {
     overflow-x: auto;
+    container-type: inline-size;
   }
   .table-scroll:focus-visible,
   pre.code-box:focus-visible {
@@ -304,6 +307,7 @@
   .drawer-shell {
     border-left: 3px solid var(--primary-container);
     background: var(--bg);
+    overflow-wrap: anywhere;
   }
   .drawer-header {
     display: flex;
@@ -343,22 +347,41 @@
     font-weight: 600;
     border-bottom-color: var(--primary);
   }
-  .drawer-panel { padding: 16px; }
+  .drawer-panel {
+    padding: 16px;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
   .drawer-panel.is-hidden,
   .drawer-panel[hidden] { display: none; }
   .two-col {
     display: grid;
     grid-template-columns: 1fr 1fr;
     gap: 16px;
+    min-width: 0;
   }
   @media (max-width: 960px) {
     .two-col { grid-template-columns: 1fr; }
-    .search-input { width: 220px; }
+    .search-wrap { max-width: 100%; }
+    .search-input { width: 220px; max-width: 100%; }
+    .sort-select { max-width: 100%; }
+    .drawer-shell {
+      position: sticky;
+      left: 0;
+      width: calc(100vw - (var(--page-gutter) * 2) - 2px);
+      width: 100cqi;
+      max-width: calc(100vw - (var(--page-gutter) * 2) - 2px);
+      max-width: 100cqi;
+    }
   }
   .pane-stack {
     display: flex;
     flex-direction: column;
     gap: 12px;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .pane-stack > * {
     min-width: 0;
   }
   .block-header {
@@ -391,6 +414,9 @@
     color: var(--text);
     white-space: pre-wrap;
     word-break: break-word;
+    overflow-wrap: anywhere;
+    min-width: 0;
+    max-width: 100%;
     max-height: 360px;
     overflow: auto;
   }
@@ -634,9 +660,32 @@
     var appliedSortSpec = "default";
     var orderedRows = rows.slice();
     var expandedDrawers = {};
+    var countAnnounceTimer = null;
+    var SEARCH_ANNOUNCE_DEBOUNCE_MS = 300;
     var searchCache = Object.create(null);
     var searchDebounceMs = 150;
     var searchTimer = null;
+
+    function updateVisibleCount(visible, debounceMs) {
+      if (!visibleCountEl) {
+        return;
+      }
+      var nextText = "Showing " + visible + " of " + rows.length + " " + config.countUnit;
+      if (countAnnounceTimer !== null) {
+        clearTimeout(countAnnounceTimer);
+        countAnnounceTimer = null;
+      }
+      if (debounceMs > 0) {
+        countAnnounceTimer = setTimeout(function () {
+          countAnnounceTimer = null;
+          if (visibleCountEl.textContent !== nextText) {
+            visibleCountEl.textContent = nextText;
+          }
+        }, debounceMs);
+      } else if (visibleCountEl.textContent !== nextText) {
+        visibleCountEl.textContent = nextText;
+      }
+    }
 
     function cancelPendingSearch() {
       if (searchTimer !== null) {
@@ -682,7 +731,8 @@
       row.insertAdjacentElement("afterend", drawer);
     }
 
-    function renderTable() {
+    function renderTable(options) {
+      var debounceMs = options && options.debounceCount ? options.debounceCount : 0;
       cancelPendingSearch();
       var needsReorder = sortSpec !== appliedSortSpec;
       if (needsReorder) {
@@ -719,9 +769,7 @@
         tbody.appendChild(fragment);
       }
 
-      if (visibleCountEl) {
-        visibleCountEl.textContent = "Showing " + visible + " of " + rows.length + " " + config.countUnit;
-      }
+      updateVisibleCount(visible, debounceMs);
     }
 
     rows.forEach(function (row) {
@@ -751,12 +799,12 @@
         searchQuery = searchInput.value || "";
         cancelPendingSearch();
         if (searchQuery.trim() === "") {
-          renderTable();
+          renderTable({ debounceCount: SEARCH_ANNOUNCE_DEBOUNCE_MS });
           return;
         }
         searchTimer = window.setTimeout(function () {
           searchTimer = null;
-          renderTable();
+          renderTable({ debounceCount: SEARCH_ANNOUNCE_DEBOUNCE_MS });
         }, searchDebounceMs);
       });
     }
