@@ -411,3 +411,4 @@ class EvalRunResult(FrozenModel):
     started_at: datetime
     finished_at: datetime | None = None
     halt_reason: RunHaltReason | None = None
+    parent_run_id: str | None = None

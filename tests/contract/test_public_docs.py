@@ -173,6 +173,7 @@ _CLI_COMMAND_PATHS = (
     ("run",),
     ("compare",),
     ("report",),
+    ("score",),
     ("datasets",),
     ("datasets", "curated"),
     ("datasets", "search"),

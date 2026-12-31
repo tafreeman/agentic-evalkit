@@ -29,6 +29,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `contains@1`, `icontains@1`, `regex@1`, `is-json@1` and
   `normalized-exact-ci@1` do one check each. `jsonschema` is now a required
   dependency.
+- `score` grades a saved run again with a different grader and makes no target
+  calls. `EvalRunner.rescore` does the same from Python. If you change only the
+  grader, `run --resume` now keeps the finished attempts and grades them again
+  instead of refusing the checkpoint.
 
 ### Changed
 
