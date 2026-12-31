@@ -46,6 +46,17 @@
   }
   .tabular-nums { font-variant-numeric: tabular-nums; }
   .mono { font-family: var(--font-mono); font-size: 12px; }
+  .sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+  }
   main {
     max-width: 1440px;
     margin: 0 auto;
@@ -254,12 +265,51 @@
     white-space: nowrap;
     user-select: none;
   }
+  .sort-button {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    background: none;
+    border: none;
+    padding: 2px 4px;
+    margin: -2px -4px;
+    border-radius: 4px;
+    font: inherit;
+    color: inherit;
+    cursor: pointer;
+  }
+  .sort-button:hover { color: var(--text); }
+  .sort-button:focus-visible {
+    outline: 2px solid var(--primary-container);
+    outline-offset: 2px;
+  }
+  .sort-indicator {
+    font-size: 10px;
+    line-height: 1;
+  }
+  th[aria-sort="ascending"] .sort-indicator::after { content: "\25B2"; }
+  th[aria-sort="descending"] .sort-indicator::after { content: "\25BC"; }
   th.num, td.num { text-align: right; font-variant-numeric: tabular-nums; }
   tbody tr.is-hidden { display: none; }
   td {
     padding: 8px 12px;
     vertical-align: middle;
     font-size: 12px;
+  }
+  .row-toggle {
+    background: none;
+    border: none;
+    padding: 2px 4px;
+    margin: -2px -4px;
+    border-radius: 4px;
+    font: inherit;
+    color: inherit;
+    cursor: pointer;
+    text-align: left;
+  }
+  .row-toggle:focus-visible {
+    outline: 2px solid var(--primary-container);
+    outline-offset: 2px;
   }
   .sample-cell {
     display: inline-flex;
@@ -554,6 +604,7 @@
 
   function createDrawerFrame(index, colSpan) {
     var tr = el("tr", "drawer-row");
+    tr.id = "drawer-" + String(index);
     tr.setAttribute("data-drawer-for", String(index));
     var td = el("td");
     td.colSpan = colSpan;
@@ -703,12 +754,16 @@
 
     function toggleRow(row) {
       var idx = Number(row.getAttribute(indexAttr));
+      var toggleBtn = row.querySelector("button.row-toggle");
       var existing = expandedDrawers[idx];
       if (existing) {
         existing.remove();
         delete expandedDrawers[idx];
         row.classList.remove("is-expanded");
-        row.setAttribute("aria-expanded", "false");
+        if (toggleBtn) {
+          toggleBtn.setAttribute("aria-expanded", "false");
+          toggleBtn.removeAttribute("aria-controls");
+        }
         return;
       }
       var drawer = config.buildDrawerRow(row, idx);
@@ -721,14 +776,34 @@
             if (expandedDrawers[idx]) {
               toggleRow(row);
             }
-            row.focus();
+            (toggleBtn || row).focus();
           }
         });
       }
       expandedDrawers[idx] = drawer;
-      row.classList.add("is-expanded");
-      row.setAttribute("aria-expanded", "true");
       row.insertAdjacentElement("afterend", drawer);
+      row.classList.add("is-expanded");
+      if (toggleBtn) {
+        toggleBtn.setAttribute("aria-expanded", "true");
+        if (drawer.id) {
+          toggleBtn.setAttribute("aria-controls", drawer.id);
+        }
+      }
+    }
+
+    function updateAriaSort() {
+      var parts = sortSpec.split(":");
+      var activeCol = parts.length === 2 ? parts[0] : "";
+      var activeDir = parts.length === 2 ? parts[1] : "";
+      var sortValue = activeDir === "asc" ? "ascending" : (activeDir === "desc" ? "descending" : "none");
+      sortableHeaders.forEach(function (th) {
+        var col = th.getAttribute("data-sort-col");
+        if (col && col === activeCol && sortValue !== "none") {
+          th.setAttribute("aria-sort", sortValue);
+        } else {
+          th.setAttribute("aria-sort", "none");
+        }
+      });
     }
 
     function renderTable(options) {
@@ -773,12 +848,24 @@
     }
 
     rows.forEach(function (row) {
-      row.addEventListener("click", function () {
-        toggleRow(row);
-      });
-      row.addEventListener("keydown", function (ev) {
-        if (ev.key === "Enter" || ev.key === " ") {
-          ev.preventDefault();
+      var toggleBtn = row.querySelector("button.row-toggle");
+      if (toggleBtn) {
+        toggleBtn.addEventListener("click", function () {
+          toggleRow(row);
+        });
+      }
+      row.addEventListener("click", function (ev) {
+        var targetEl = ev.target && ev.target.nodeType === 1 ? ev.target : (ev.target ? ev.target.parentElement : null);
+        if (targetEl && targetEl.closest && targetEl.closest("button, a, input, select")) {
+          return;
+        }
+        var selection = window.getSelection ? window.getSelection() : null;
+        if (selection && selection.toString()) {
+          return;
+        }
+        if (toggleBtn) {
+          toggleBtn.click();
+        } else {
           toggleRow(row);
         }
       });
@@ -812,12 +899,15 @@
     if (sortSelect) {
       sortSelect.addEventListener("change", function () {
         sortSpec = sortSelect.value || "default";
+        updateAriaSort();
         renderTable();
       });
     }
 
     sortableHeaders.forEach(function (th) {
-      th.addEventListener("click", function () {
+      var sortBtn = th.querySelector("button");
+      if (!sortBtn) { return; }
+      sortBtn.addEventListener("click", function () {
         var col = th.getAttribute("data-sort-col");
         if (!col) { return; }
         var nextDir = sortSpec === col + ":asc" ? "desc" : "asc";
@@ -825,6 +915,7 @@
         if (sortSelect) {
           sortSelect.value = sortSpec;
         }
+        updateAriaSort();
         renderTable();
       });
     });

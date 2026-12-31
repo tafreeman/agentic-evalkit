@@ -210,23 +210,21 @@
   <section class="table-card">
     <div class="table-scroll" tabindex="0" role="region" aria-label="Comparison diff entries table">
       <table id="diff-table">
+        <caption class="sr-only">Comparison of samples between {{ left.run_id }} and {{ right.run_id }}</caption>
         <thead>
           <tr>
-            <th>Sample</th>
-            <th>Transition</th>
-            <th>Baseline &rarr; Candidate</th>
-            <th class="num">Score &Delta;</th>
-            <th class="num">Latency &Delta;</th>
-            <th class="num">Cost &Delta;</th>
-            <th>Candidate Output Preview</th>
+            <th scope="col">Sample</th>
+            <th scope="col">Transition</th>
+            <th scope="col">Baseline &rarr; Candidate</th>
+            <th scope="col" class="num">Score &Delta;</th>
+            <th scope="col" class="num">Latency &Delta;</th>
+            <th scope="col" class="num">Cost &Delta;</th>
+            <th scope="col">Candidate Output Preview</th>
           </tr>
         </thead>
         <tbody id="diff-tbody">
           {% for row in diff_rows %}
           <tr class="diff-row"
-              tabindex="0"
-              role="button"
-              aria-expanded="false"
               data-row-index="{{ loop.index0 }}"
               data-left-index="{{ row.left_index }}"
               data-right-index="{{ row.right_index }}"
@@ -236,13 +234,13 @@
               data-latency-delta="{{ row.latency_delta_ms if row.latency_delta_ms is not none else '' }}"
               data-cost-delta="{{ row.cost_delta_usd if row.cost_delta_usd is not none else '' }}">
             <td>
-              <span class="sample-cell">
+              <button type="button" class="row-toggle sample-cell" aria-expanded="false">
                 <span class="chevron" aria-hidden="true">&#9656;</span>
                 <span>{{ row.sample_id }}</span>
                 {% if left.manifest.attempts > 1 or right.manifest.attempts > 1 or row.attempt > 1 %}
                 <span class="attempt-tag">#{{ row.attempt }}</span>
                 {% endif %}
-              </span>
+              </button>
             </td>
             <td><span class="pill trans-{{ row.transition }}">{{ row.transition | replace("_", " ") }}</span></td>
             <td style="white-space: nowrap;">
