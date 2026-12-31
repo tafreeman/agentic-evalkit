@@ -169,6 +169,7 @@
     font-family: var(--font-sans);
     font-size: 12px;
     font-weight: 600;
+    font-variant-numeric: tabular-nums;
     cursor: pointer;
     transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
   }
@@ -338,9 +339,9 @@
     color: var(--text-muted);
   }
   .status-pass { background: var(--pass-bg); color: var(--pass-fg); }
-  .status-fail, .status-error { background: var(--fail-bg); color: var(--fail-fg); }
+  .status-fail, .status-failed, .status-error { background: var(--fail-bg); color: var(--fail-fg); }
   .status-partial, .status-timeout { background: var(--partial-bg); color: var(--partial-fg); }
-  .status-cancelled, .status-abstain, .status-unavailable, .status-none { background: var(--muted-bg); color: var(--muted-fg); }
+  .status-completed, .status-cancelled, .status-abstain, .status-unavailable, .status-none { background: var(--muted-bg); color: var(--muted-fg); }
   .preview-cell {
     font-family: var(--font-mono);
     color: var(--text-muted);
@@ -483,6 +484,49 @@
     background: var(--surface-subtle);
     border: 1px dashed var(--border);
     border-radius: 6px;
+  }
+  tbody tr.table-empty-row td {
+    padding: 28px 16px;
+    text-align: center;
+    background: var(--bg);
+  }
+  .table-empty-state {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 10px;
+    padding: 20px 16px;
+    color: var(--text-muted);
+    font-size: 13px;
+    background: var(--surface-subtle);
+    border: 1px dashed var(--border);
+    border-radius: 6px;
+  }
+  .table-empty-message {
+    margin: 0;
+    color: var(--text);
+    font-size: 13px;
+    overflow-wrap: anywhere;
+  }
+  .reset-filters-button {
+    height: 30px;
+    padding: 0 14px;
+    border-radius: 999px;
+    border: 1px solid var(--border-control);
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--font-sans);
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+  }
+  .reset-filters-button:hover {
+    background: var(--surface-low);
+  }
+  .reset-filters-button:focus-visible {
+    outline: 2px solid var(--primary-container);
+    outline-offset: 2px;
   }
 {% block extra_styles %}{% endblock %}
 </style>
@@ -716,6 +760,93 @@
     var searchCache = Object.create(null);
     var searchDebounceMs = 150;
     var searchTimer = null;
+    var emptyRow = null;
+    var emptyMessageEl = null;
+    var resetButtonEl = null;
+
+    function getColumnCount() {
+      var table = tbody.closest ? tbody.closest("table") : null;
+      var thCount = table ? table.querySelectorAll("thead th").length : 0;
+      return thCount > 0 ? thCount : 7;
+    }
+
+    function getActiveFilterLabel() {
+      for (var i = 0; i < filterButtons.length; i += 1) {
+        if (filterButtons[i].getAttribute("data-filter") === activeFilter) {
+          var rawLabel = (filterButtons[i].textContent || "").trim();
+          return rawLabel.replace(/\s*\(\d+\)\s*$/, "") || activeFilter;
+        }
+      }
+      return activeFilter;
+    }
+
+    function resetFilters() {
+      activeFilter = "all";
+      searchQuery = "";
+      cancelPendingSearch();
+      if (searchInput) {
+        searchInput.value = "";
+      }
+      var allButton = null;
+      filterButtons.forEach(function (btn) {
+        var isAll = btn.getAttribute("data-filter") === "all";
+        btn.setAttribute("aria-pressed", String(isAll));
+        if (isAll) {
+          allButton = btn;
+        }
+      });
+      renderTable();
+      if (allButton) {
+        allButton.focus();
+      }
+    }
+
+    function ensureEmptyRow() {
+      if (emptyRow) {
+        return emptyRow;
+      }
+      emptyRow = el("tr", "table-empty-row");
+      var td = el("td");
+      td.colSpan = getColumnCount();
+      var box = el("div", "table-empty-state");
+      emptyMessageEl = el("p", "table-empty-message");
+      box.appendChild(emptyMessageEl);
+      resetButtonEl = el("button", "reset-filters-button", "Reset filters");
+      resetButtonEl.type = "button";
+      resetButtonEl.addEventListener("click", resetFilters);
+      box.appendChild(resetButtonEl);
+      td.appendChild(box);
+      emptyRow.appendChild(td);
+      return emptyRow;
+    }
+
+    function updateEmptyState(visible, rawQuery) {
+      if (visible > 0) {
+        if (emptyRow && emptyRow.parentNode) {
+          emptyRow.parentNode.removeChild(emptyRow);
+        }
+        return;
+      }
+      var rowEl = ensureEmptyRow();
+      var trimmedQuery = rawQuery.trim();
+      var hasActiveFilter = activeFilter !== "all";
+      var hasActiveQuery = trimmedQuery !== "";
+      var message = "";
+      if (rows.length === 0) {
+        message = "No " + config.countUnit + " to display.";
+      } else if (hasActiveFilter && hasActiveQuery) {
+        message = "No " + config.countUnit + " match filter \"" + getActiveFilterLabel() + "\" and search \"" + trimmedQuery + "\".";
+      } else if (hasActiveFilter) {
+        message = "No " + config.countUnit + " match filter \"" + getActiveFilterLabel() + "\".";
+      } else if (hasActiveQuery) {
+        message = "No " + config.countUnit + " match search \"" + trimmedQuery + "\".";
+      } else {
+        message = "No matching " + config.countUnit + ".";
+      }
+      emptyMessageEl.textContent = message;
+      resetButtonEl.hidden = rows.length === 0 || (!hasActiveFilter && !hasActiveQuery);
+      tbody.appendChild(rowEl);
+    }
 
     function updateVisibleCount(visible, debounceMs) {
       if (!visibleCountEl) {
@@ -840,10 +971,15 @@
         }
       });
 
+      if (emptyRow && emptyRow.parentNode) {
+        emptyRow.parentNode.removeChild(emptyRow);
+      }
+
       if (fragment) {
         tbody.appendChild(fragment);
       }
 
+      updateEmptyState(visible, searchQuery);
       updateVisibleCount(visible, debounceMs);
     }
 
