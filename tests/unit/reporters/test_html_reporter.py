@@ -418,3 +418,32 @@ def test_html_comparison_report_includes_aria_tabs_and_focusable_scroll_regions(
     assert 'panel.setAttribute("role", "tabpanel")' in content
     assert 'ev.key === "Escape"' in content
     assert '"Comparison details"' in content
+
+
+def test_sample_row_excludes_unused_serialized_fields(
+    pass_error_timeout_and_provenance_run: EvalRunResult,
+) -> None:
+    from agentic_evalkit.reporters import html as html_module
+
+    base = pass_error_timeout_and_provenance_run.samples[0]
+    rich = base.model_copy(
+        update={
+            "sample": base.sample.model_copy(
+                update={"input": {"prompt": "What is 6 * 7?"}, "reference": "42"}
+            ),
+            "execution": base.execution.model_copy(
+                update={
+                    "output": {"answer": "x" * 450},
+                    "error": {"detail": "transient"},
+                }
+            ),
+        }
+    )
+
+    row = html_module._sample_row(rich)
+    for unused_key in ("prompt_text", "reference", "output_text", "evidence_json", "error_json"):
+        assert unused_key not in row
+    assert row["sample_id"] == rich.sample.sample_id
+    assert row["has_error"] is True
+    assert isinstance(row["output_preview"], str)
+    assert row["output_preview"].endswith("...")
