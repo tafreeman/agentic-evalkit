@@ -80,8 +80,6 @@
     color: var(--text-muted);
     margin: 0 0 6px;
   }
-  th.sortable { cursor: pointer; }
-  th.sortable:hover { color: var(--text); }
   tbody tr.sample-row {
     border-bottom: 1px solid var(--border-soft);
     cursor: pointer;
@@ -299,23 +297,21 @@
   <section class="table-card">
     <div class="table-scroll">
       <table id="sample-table">
+        <caption class="sr-only">Evaluation samples for run {{ run.run_id }}</caption>
         <thead>
           <tr>
-            <th class="sortable" data-sort-col="sample_id">Sample</th>
-            <th class="sortable" data-sort-col="outcome">Outcome</th>
-            <th class="sortable num" data-sort-col="score">Score</th>
-            <th class="sortable num" data-sort-col="latency">Latency</th>
-            <th class="sortable num" data-sort-col="tokens">Tokens</th>
-            <th class="sortable num" data-sort-col="cost">Cost</th>
-            <th>Output Preview</th>
+            <th scope="col" class="sortable" data-sort-col="sample_id" aria-sort="none"><button type="button" class="sort-button">Sample<span class="sort-indicator" aria-hidden="true"></span></button></th>
+            <th scope="col" class="sortable" data-sort-col="outcome" aria-sort="none"><button type="button" class="sort-button">Outcome<span class="sort-indicator" aria-hidden="true"></span></button></th>
+            <th scope="col" class="sortable num" data-sort-col="score" aria-sort="none"><button type="button" class="sort-button">Score<span class="sort-indicator" aria-hidden="true"></span></button></th>
+            <th scope="col" class="sortable num" data-sort-col="latency" aria-sort="none"><button type="button" class="sort-button">Latency<span class="sort-indicator" aria-hidden="true"></span></button></th>
+            <th scope="col" class="sortable num" data-sort-col="tokens" aria-sort="none"><button type="button" class="sort-button">Tokens<span class="sort-indicator" aria-hidden="true"></span></button></th>
+            <th scope="col" class="sortable num" data-sort-col="cost" aria-sort="none"><button type="button" class="sort-button">Cost<span class="sort-indicator" aria-hidden="true"></span></button></th>
+            <th scope="col">Output Preview</th>
           </tr>
         </thead>
         <tbody id="sample-tbody">
           {% for row in sample_rows %}
           <tr class="sample-row"
-              tabindex="0"
-              role="button"
-              aria-expanded="false"
               data-index="{{ loop.index0 }}"
               data-sample-id="{{ row.sample_id }}"
               data-outcome="{{ row.outcome }}"
@@ -324,13 +320,13 @@
               data-tokens="{{ row.total_tokens if row.total_tokens is not none else '' }}"
               data-cost="{{ row.cost_usd if row.cost_usd is not none else '' }}">
             <td>
-              <span class="sample-cell">
+              <button type="button" class="row-toggle sample-cell" aria-expanded="false">
                 <span class="chevron" aria-hidden="true">&#9656;</span>
                 <span>{{ row.sample_id }}</span>
                 {% if run.manifest.attempts > 1 or row.attempt > 1 %}
                 <span class="attempt-tag">#{{ row.attempt }}</span>
                 {% endif %}
-              </span>
+              </button>
             </td>
             <td><span class="outcome-pill status-{{ row.outcome }}">{{ row.outcome }}</span></td>
             <td class="num mono {% if row.outcome == 'fail' or row.outcome == 'error' %}score-fail{% elif row.outcome == 'pass' %}score-pass{% endif %}">{{ "%.2f"|format(row.score) if row.score is not none else "-" }}</td>

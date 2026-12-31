@@ -361,3 +361,156 @@ def test_html_templates_extend_shared_base_template() -> None:
         assert "function formatOutputText(" not in source
         assert "function codeBlock(" not in source
         assert "function parseNumeric(" not in source
+
+
+# --- Accessible table markup (WCAG 2.2 SC 1.3.1, 2.1.1, 4.1.2) --------------
+
+
+class _TableA11yParser:
+    """Minimal stdlib HTML parser for asserting accessible table semantics."""
+
+    def __init__(self, html: str) -> None:
+        from html.parser import HTMLParser
+
+        self.captions: list[tuple[dict[str, str | None], str]] = []
+        self.ths: list[dict[str, str | None]] = []
+        self.th_buttons: list[dict[str, str | None]] = []
+        self.trs: list[dict[str, str | None]] = []
+        self.row_toggle_buttons: list[dict[str, str | None]] = []
+        self.toggle_first_cell_count = 0
+
+        in_caption = False
+        caption_attrs: dict[str, str | None] = {}
+        caption_chunks: list[str] = []
+        in_th = False
+        in_data_row = False
+        td_index = -1
+
+        outer = self
+
+        class _Parser(HTMLParser):
+            def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+                nonlocal in_caption, caption_attrs, caption_chunks, in_th, in_data_row, td_index
+                attr_map = dict(attrs)
+                if tag == "caption":
+                    in_caption = True
+                    caption_attrs = attr_map
+                    caption_chunks = []
+                elif tag == "th":
+                    in_th = True
+                    outer.ths.append(attr_map)
+                elif tag == "tr":
+                    outer.trs.append(attr_map)
+                    cls = (attr_map.get("class") or "").split()
+                    if "sample-row" in cls or "diff-row" in cls:
+                        in_data_row = True
+                        td_index = -1
+                elif tag == "td" and in_data_row:
+                    td_index += 1
+                elif tag == "button":
+                    if in_th:
+                        outer.th_buttons.append(attr_map)
+                    if in_data_row and td_index == 0:
+                        cls = (attr_map.get("class") or "").split()
+                        if "row-toggle" in cls:
+                            outer.row_toggle_buttons.append(attr_map)
+                            outer.toggle_first_cell_count += 1
+
+            def handle_endtag(self, tag: str) -> None:
+                nonlocal in_caption, in_th, in_data_row
+                if tag == "caption" and in_caption:
+                    outer.captions.append((caption_attrs, "".join(caption_chunks).strip()))
+                    in_caption = False
+                elif tag == "th":
+                    in_th = False
+                elif tag == "tr":
+                    in_data_row = False
+
+            def handle_data(self, data: str) -> None:
+                if in_caption:
+                    caption_chunks.append(data)
+
+        _Parser().feed(html)
+
+
+def test_html_report_uses_native_disclosure_and_sort_buttons(
+    tmp_path: Path, pass_error_timeout_and_provenance_run: EvalRunResult
+) -> None:
+    run = pass_error_timeout_and_provenance_run
+    html_path = HtmlReporter().write(run, tmp_path / "run.html", generated_at="fixed")
+    content = html_path.read_text(encoding="utf-8")
+    visible_body, _, _ = content.partition('<script id="embedded-run-data"')
+
+    parsed = _TableA11yParser(visible_body)
+
+    # Visually hidden caption and scope="col" on every <th>
+    assert len(parsed.captions) == 1
+    assert "sr-only" in (parsed.captions[0][0].get("class") or "").split()
+    assert parsed.captions[0][1]
+    assert len(parsed.ths) == 7
+    assert all(th.get("scope") == "col" for th in parsed.ths)
+
+    # 6 sortable headers with aria-sort="none" and native <button type="button">
+    sortable_ths = [th for th in parsed.ths if "sortable" in (th.get("class") or "").split()]
+    assert len(sortable_ths) == 6
+    assert all(th.get("aria-sort") == "none" for th in sortable_ths)
+    assert len(parsed.th_buttons) == 6
+    assert all(btn.get("type") == "button" for btn in parsed.th_buttons)
+
+    # No <tr> carries role="button", tabindex, or aria-expanded
+    assert parsed.trs
+    for tr in parsed.trs:
+        assert tr.get("role") != "button"
+        assert "tabindex" not in tr
+        assert "aria-expanded" not in tr
+
+    # Every sample row has a native disclosure button in its first cell
+    assert parsed.toggle_first_cell_count == len(run.samples)
+    assert all(
+        btn.get("type") == "button" and btn.get("aria-expanded") == "false"
+        for btn in parsed.row_toggle_buttons
+    )
+
+
+def test_html_comparison_report_uses_native_disclosure_buttons_and_table_semantics(
+    tmp_path: Path, pass_error_timeout_and_provenance_run: EvalRunResult
+) -> None:
+    from agentic_evalkit.reporters import HtmlComparisonReporter
+    from agentic_evalkit.stats import compare_runs
+
+    left = pass_error_timeout_and_provenance_run
+    right = left.model_copy(update={"run_id": "run-002"})
+    comparison = compare_runs(left, right, bootstrap_samples=200, seed=7)
+
+    html_path = HtmlComparisonReporter().write(
+        left, right, comparison, tmp_path / "diff.html", generated_at="fixed"
+    )
+    content = html_path.read_text(encoding="utf-8")
+    visible_body, _, _ = content.partition('<script id="embedded-compare-data"')
+
+    parsed = _TableA11yParser(visible_body)
+
+    # Visually hidden caption and scope="col" on every <th>
+    assert len(parsed.captions) == 1
+    assert "sr-only" in (parsed.captions[0][0].get("class") or "").split()
+    assert parsed.captions[0][1]
+    assert len(parsed.ths) == 7
+    assert all(th.get("scope") == "col" for th in parsed.ths)
+
+    # Non-goal: comparison table does not add clickable column header sorting
+    assert not any("sortable" in (th.get("class") or "").split() for th in parsed.ths)
+    assert not parsed.th_buttons
+
+    # No <tr> carries role="button", tabindex, or aria-expanded
+    assert parsed.trs
+    for tr in parsed.trs:
+        assert tr.get("role") != "button"
+        assert "tabindex" not in tr
+        assert "aria-expanded" not in tr
+
+    # Every diff row has a native disclosure button in its first cell
+    assert parsed.toggle_first_cell_count == len(left.samples)
+    assert all(
+        btn.get("type") == "button" and btn.get("aria-expanded") == "false"
+        for btn in parsed.row_toggle_buttons
+    )
