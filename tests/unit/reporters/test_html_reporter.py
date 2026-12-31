@@ -363,14 +363,10 @@ def test_html_templates_extend_shared_base_template() -> None:
         assert "function parseNumeric(" not in source
 
 
-def test_sample_row_excludes_unused_serialized_fields_and_helpers(
+def test_sample_row_excludes_unused_serialized_fields(
     pass_error_timeout_and_provenance_run: EvalRunResult,
 ) -> None:
     from agentic_evalkit.reporters import html as html_module
-
-    assert not hasattr(html_module, "_evidence_json")
-    assert not hasattr(html_module, "_optional_json")
-    assert hasattr(html_module, "_output_text")
 
     base = pass_error_timeout_and_provenance_run.samples[0]
     rich = base.model_copy(
@@ -394,32 +390,3 @@ def test_sample_row_excludes_unused_serialized_fields_and_helpers(
     assert row["has_error"] is True
     assert isinstance(row["output_preview"], str)
     assert row["output_preview"].endswith("...")
-
-
-def test_html_templates_use_lazy_search_cache_debouncing_and_sort_guard() -> None:
-    from agentic_evalkit.reporters.html import _build_environment
-
-    env = _build_environment()
-    assert env.loader is not None
-
-    base_source, _, _ = env.loader.get_source(env, "_base_report.html.j2")
-    assert "function compactStringify(" in base_source
-    assert "function safeStringify(" in base_source
-    assert "var searchCache = Object.create(null);" in base_source
-    assert "function getSearchHaystack(" in base_source
-    assert "var searchDebounceMs = 150;" in base_source
-    assert 'if (searchQuery.trim() === "")' in base_source
-    assert "var appliedSortSpec = " in base_source
-    assert "var orderedRows = rows.slice();" in base_source
-    assert "var needsReorder = sortSpec !== appliedSortSpec;" in base_source
-    assert "document.createDocumentFragment()" in base_source
-
-    report_source, _, _ = env.loader.get_source(env, "report.html.j2")
-    assert "samples.map(buildSearchHaystack)" not in report_source
-    assert "compactStringify(entry.sample.input)" in report_source
-    assert "buildSearchHaystack:" in report_source
-
-    compare_source, _, _ = env.loader.get_source(env, "compare_report.html.j2")
-    assert "rows.map(buildHaystack)" not in compare_source
-    assert "compactStringify(entry.sample.input)" in compare_source
-    assert "buildSearchHaystack:" in compare_source

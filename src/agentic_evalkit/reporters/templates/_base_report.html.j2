@@ -429,6 +429,7 @@
     }
   }
 
+  // Search text: the "key": value spacing matches the JSON shown on the page, so copied text is found.
   function compactStringify(val) {
     if (val === null || val === undefined) {
       return "";
@@ -437,7 +438,7 @@
       return val;
     }
     try {
-      var text = JSON.stringify(val);
+      var text = JSON.stringify(val, null, 1);
       return text === undefined ? "" : text;
     } catch (_err) {
       return String(val);
