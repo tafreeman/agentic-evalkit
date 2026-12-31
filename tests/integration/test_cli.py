@@ -47,6 +47,7 @@ from agentic_evalkit.manifest import (
 )
 from agentic_evalkit.models import (
     DatasetRef,
+    DatasetSelection,
     EvalRunManifest,
     EvalRunResult,
     EvalSample,
@@ -1504,6 +1505,164 @@ def test_cli_run_supports_repeatable_sample_id_filter_and_offset(
         ],
     )
     assert missing_id.exit_code != 0
+
+
+def test_cli_run_shuffle_and_shuffle_seed_overrides(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import random
+
+    dataset_path = tmp_path / "gsm8k.jsonl"
+    dataset_path.write_text(
+        "\n".join(
+            [
+                '{"question":"q0","answer":"work\\n#### 0"}',
+                '{"question":"q1","answer":"work\\n#### 1"}',
+                '{"question":"q2","answer":"work\\n#### 2"}',
+                '{"question":"q3","answer":"work\\n#### 3"}',
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    manifest = EvalRunManifest(
+        run_name="cli-shuffle-test",
+        dataset_ref=DatasetRef(provider="local", dataset_id=str(dataset_path)),
+        adapter="gsm8k@1",
+        grader="normalized-exact@1",
+        target_name="cli-target",
+        sampling=SamplingPolicy(seed=11, attempts=1),
+        attempts=1,
+        timeout_seconds=30.0,
+        concurrency=1,
+    )
+    document = ManifestDocument(
+        manifest=manifest,
+        target=CallableTargetConfig(
+            import_string="agentic_evalkit.examples.zero_target:zero_target"
+        ),
+    )
+    manifest_path = tmp_path / "eval.yaml"
+    manifest_path.write_text(dump_manifest(document), encoding="utf-8")
+
+    local_catalog = DatasetCatalog(
+        providers={"local": LocalDatasetProvider(allowed_roots=(tmp_path,))},
+        builtin_provider_names=(),
+    )
+    monkeypatch.setattr(cli_runs, "build_catalog", lambda *, offline: local_catalog)
+
+    expected_42 = ["gsm8k:0", "gsm8k:1", "gsm8k:2", "gsm8k:3"]
+    random.Random(42).shuffle(expected_42)  # noqa: S311 -- deterministic test fixture
+
+    out_shuffled = tmp_path / "out_shuffled"
+    shuffled_run = runner.invoke(
+        app,
+        [
+            "run",
+            str(manifest_path),
+            "--shuffle",
+            "--shuffle-seed",
+            "42",
+            "--limit",
+            "2",
+            "--output-dir",
+            str(out_shuffled),
+            "--yes",
+        ],
+    )
+    assert shuffled_run.exit_code == 0, shuffled_run.stdout
+    assert "shuffle=true" in shuffled_run.stdout
+    assert "shuffle_seed=42" in shuffled_run.stdout
+    shuffled_payload = json.loads(next(out_shuffled.glob("*.json")).read_text(encoding="utf-8"))
+    assert [s["sample"]["sample_id"] for s in shuffled_payload["samples"]] == expected_42[:2]
+
+    # Passing --shuffle-seed alone implies --shuffle.
+    out_seed_only = tmp_path / "out_seed_only"
+    seed_only_run = runner.invoke(
+        app,
+        [
+            "run",
+            str(manifest_path),
+            "--shuffle-seed",
+            "42",
+            "--limit",
+            "2",
+            "--output-dir",
+            str(out_seed_only),
+            "--yes",
+        ],
+    )
+    assert seed_only_run.exit_code == 0, seed_only_run.stdout
+    assert "shuffle=true" in seed_only_run.stdout
+    assert "shuffle_seed=42" in seed_only_run.stdout
+    seed_only_payload = json.loads(next(out_seed_only.glob("*.json")).read_text(encoding="utf-8"))
+    assert [s["sample"]["sample_id"] for s in seed_only_payload["samples"]] == expected_42[:2]
+
+    # Passing --shuffle without --shuffle-seed falls back to sampling.seed (11) in preflight.
+    out_fallback = tmp_path / "out_fallback"
+    fallback_run = runner.invoke(
+        app,
+        [
+            "run",
+            str(manifest_path),
+            "--shuffle",
+            "--output-dir",
+            str(out_fallback),
+            "--yes",
+        ],
+    )
+    assert fallback_run.exit_code == 0, fallback_run.stdout
+    assert "shuffle=true" in fallback_run.stdout
+    assert "shuffle_seed=11" in fallback_run.stdout
+
+    # Passing --no-shuffle overrides a shuffled manifest and clears its shuffle_seed.
+    shuffled_manifest = manifest.model_copy(
+        update={"selection": DatasetSelection(shuffle=True, shuffle_seed=42)}
+    )
+    shuffled_manifest_path = tmp_path / "eval_shuffled.yaml"
+    shuffled_manifest_path.write_text(
+        dump_manifest(document.model_copy(update={"manifest": shuffled_manifest})),
+        encoding="utf-8",
+    )
+    out_no_shuffle = tmp_path / "out_no_shuffle"
+    no_shuffle_run = runner.invoke(
+        app,
+        [
+            "run",
+            str(shuffled_manifest_path),
+            "--no-shuffle",
+            "--output-dir",
+            str(out_no_shuffle),
+            "--yes",
+        ],
+    )
+    assert no_shuffle_run.exit_code == 0, no_shuffle_run.stdout
+    assert "shuffle=true" not in no_shuffle_run.stdout
+    no_shuffle_payload = json.loads(next(out_no_shuffle.glob("*.json")).read_text(encoding="utf-8"))
+    assert [s["sample"]["sample_id"] for s in no_shuffle_payload["samples"]] == [
+        "gsm8k:0",
+        "gsm8k:1",
+        "gsm8k:2",
+        "gsm8k:3",
+    ]
+    assert no_shuffle_payload["manifest"]["selection"]["shuffle"] is False
+    assert no_shuffle_payload["manifest"]["selection"]["shuffle_seed"] is None
+
+    # Combining --no-shuffle with --shuffle-seed fails fast.
+    conflict_run = runner.invoke(
+        app,
+        [
+            "run",
+            str(manifest_path),
+            "--no-shuffle",
+            "--shuffle-seed",
+            "42",
+            "--output-dir",
+            str(tmp_path / "out_conflict"),
+            "--yes",
+        ],
+    )
+    assert conflict_run.exit_code != 0
 
 
 # --- init --template and custom target scaffolding --------------------------

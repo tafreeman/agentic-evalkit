@@ -19,7 +19,7 @@ if TYPE_CHECKING:
     from agentic_evalkit.models.runs import DatasetSelection
     from agentic_evalkit.models.samples import EvalSample
 
-__all__ = ["SampleFilter", "parse_filter", "planned_total_samples"]
+__all__ = ["SampleFilter", "parse_filter", "planned_total_samples", "resolve_shuffle_seed"]
 
 _MISSING: Final[object] = object()
 _KEYWORDS: Final[frozenset[str]] = frozenset({"and", "or", "not", "in"})
@@ -456,6 +456,18 @@ def parse_filter(expression: str) -> SampleFilter:
     tokens = _tokenize(expression)
     root = _Parser(expression, tokens).parse()
     return SampleFilter(expression=expression, _root=root)
+
+
+def resolve_shuffle_seed(selection: DatasetSelection, *, sampling_seed: int | None = None) -> int:
+    """Resolve the deterministic RNG seed for a shuffled ``DatasetSelection``.
+
+    Precedence: ``selection.shuffle_seed``, then ``sampling_seed``, then ``0``.
+    """
+    if selection.shuffle_seed is not None:
+        return selection.shuffle_seed
+    if sampling_seed is not None:
+        return sampling_seed
+    return 0
 
 
 def planned_total_samples(selection: DatasetSelection) -> int | None:
