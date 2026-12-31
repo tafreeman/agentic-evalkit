@@ -46,6 +46,7 @@ from typing import TYPE_CHECKING, Final, cast
 
 from agentic_evalkit._numeric import finite_float
 from agentic_evalkit.models import EvalSample, ExecutionStatus, NormalizedExecutionResult
+from agentic_evalkit.targets._errors import build_target_error_result
 
 if TYPE_CHECKING:
     from pydantic import JsonValue
@@ -475,28 +476,16 @@ class SubprocessTarget:
         error_code: str | None = None,
         stderr_bytes: bytes | None = None,
     ) -> NormalizedExecutionResult:
-        # Same stable taxonomy codes the runner's isolation path records, so
-        # ``error["code"]`` has one schema regardless of the producing layer.
-        error: dict[str, JsonValue] = {
-            "type": error_type,
-            "code": error_code
-            or ("target_timeout" if status is ExecutionStatus.TIMEOUT else "target_failure"),
-            "message": message,
-        }
-        if stderr_bytes:
-            # Turn the raw bytes into text so it reads naturally in
-            # reports. By the time execution reaches here, `stderr_bytes`
-            # has already been capped at `max_stderr_bytes`, so this
-            # cannot make the report unexpectedly huge.
-            error["stderr"] = stderr_bytes.decode("utf-8", errors="replace")
-        return NormalizedExecutionResult(
-            sample_id=sample.sample_id,
+        return build_target_error_result(
+            sample,
             attempt=attempt,
             status=status,
-            error=error,
-            target_fingerprint=self._fingerprint,
             started_at=started_at,
-            finished_at=datetime.now(UTC),
+            error_type=error_type,
+            message=message,
+            target_fingerprint=self._fingerprint,
+            error_code=error_code,
+            stderr_bytes=stderr_bytes,
         )
 
     @staticmethod

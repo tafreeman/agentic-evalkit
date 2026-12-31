@@ -36,6 +36,7 @@ from typing import TYPE_CHECKING, Final
 import httpx
 
 from agentic_evalkit.models import EvalSample, ExecutionStatus, NormalizedExecutionResult
+from agentic_evalkit.targets._errors import build_target_error_result
 
 if TYPE_CHECKING:
     from pydantic import JsonValue
@@ -307,27 +308,20 @@ class HttpTarget:
         request_headers: dict[str, str] | None = None,
         response_status: int | None = None,
     ) -> NormalizedExecutionResult:
-        # Same stable taxonomy codes the runner's isolation path records, so
-        # ``error["code"]`` has one schema regardless of the producing layer.
-        error: dict[str, JsonValue] = {
-            "type": error_type,
-            "code": ("target_timeout" if status is ExecutionStatus.TIMEOUT else "target_failure"),
-            "message": message,
-        }
         environment_metadata: dict[str, JsonValue] = {}
         if request_headers is not None:
             environment_metadata["request_headers"] = dict(request_headers)
         if response_status is not None:
             environment_metadata["response_status"] = response_status
-        return NormalizedExecutionResult(
-            sample_id=sample.sample_id,
+        return build_target_error_result(
+            sample,
             attempt=attempt,
             status=status,
-            error=error,
+            started_at=started_at,
+            error_type=error_type,
+            message=message,
             target_fingerprint=self._fingerprint,
             environment_metadata=environment_metadata,
-            started_at=started_at,
-            finished_at=datetime.now(UTC),
         )
 
     @staticmethod
