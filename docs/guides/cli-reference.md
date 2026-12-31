@@ -333,6 +333,25 @@ canonical JSON. Without `--output`, the source suffix is replaced with `.md`,
 `.jsonl`, or `.html`. It also reapplies the default redaction policy and
 recalculates the aggregate statistics from the run data.
 
+## Grade a saved run again
+
+```bash
+agentic-evalkit score agentic-evalkit-runs/<run-id>.json \
+  --grader normalized-exact@1 --output rescored.json
+```
+
+`score` applies a different grader to the answers a run already saved, so you can
+fix a grader without paying for the target calls again. Name a built-in with
+`--grader`, or pass `--manifest` to use that file's grader, including
+`assertions@1` and a `components:` factory. It writes a new report with its own
+run identifier and a `parent_run_id`, and never overwrites the source file.
+
+It grades only attempts that completed. Saved answers are already redacted, so a
+grader that looks for a redacted value sees the placeholder instead. If a large
+answer moved to the artifact store, pass `--artifact-dir`. Without it, or if the
+stored file has changed, that sample is an error. `--min-pass-rate`,
+`--max-failures` and `--allow-advisory-gate` work as they do in `run`.
+
 ## Compare compatible runs
 
 ```bash

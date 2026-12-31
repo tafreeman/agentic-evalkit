@@ -44,7 +44,6 @@ from __future__ import annotations
 
 import asyncio
 import importlib
-import math
 import os
 import re
 import shlex
@@ -66,11 +65,22 @@ from agentic_evalkit.benchmarks.field_map import FieldMapAdapter
 from agentic_evalkit.benchmarks.grounding import GroundedCitationAdapter
 from agentic_evalkit.benchmarks.gsm8k import Gsm8kAdapter
 from agentic_evalkit.benchmarks.swebench import SweBenchVerifiedAdapter
-from agentic_evalkit.benchmarks.swebench_docker import (
-    SweBenchDockerHarnessExecutor,
-    swebench_prediction,
-)
 from agentic_evalkit.checkpoints import RunCheckpoint, digest
+from agentic_evalkit.cli._scoring import (
+    KNOWN_GRADERS as _KNOWN_GRADERS,
+)
+from agentic_evalkit.cli._scoring import (
+    assertions_grader,
+)
+from agentic_evalkit.cli._scoring import (
+    enforce_calibration_gating as _enforce_calibration_gating,
+)
+from agentic_evalkit.cli._scoring import (
+    evaluate_run_gates as _evaluate_run_gates,
+)
+from agentic_evalkit.cli._scoring import (
+    validate_run_gates as _validate_run_gates,
+)
 from agentic_evalkit.cli.app import ExitCode, app, console, run_cli_command, safe_text
 from agentic_evalkit.cli.datasets import build_catalog
 from agentic_evalkit.components import load_component_bundle
@@ -84,18 +94,6 @@ from agentic_evalkit.events import (
     SampleCompleted,
     SampleStarted,
 )
-from agentic_evalkit.examples.reference_judge import ReferenceJudgeClient
-from agentic_evalkit.graders.composite import CompositeGrader, WeightedGrader
-from agentic_evalkit.graders.deterministic import (
-    ContainsGrader,
-    IsJsonGrader,
-    RegexGrader,
-    compile_assertions_grader,
-)
-from agentic_evalkit.graders.exact import ExactMatchGrader
-from agentic_evalkit.graders.grounding import build_grounded_citation_grader
-from agentic_evalkit.graders.harness import HarnessGrader
-from agentic_evalkit.graders.judge import JudgeGrader
 from agentic_evalkit.manifest import (
     CallableTargetConfig,
     CliTarget,
@@ -111,7 +109,6 @@ from agentic_evalkit.models import (
     DatasetSelection,
     EvalRunManifest,
     EvalRunResult,
-    GradeResult,
     ResolvedDataset,
     RunLimits,
     SamplingPolicy,
@@ -128,7 +125,7 @@ from agentic_evalkit.redaction import DEFAULT_REDACTION_POLICY, apply_redaction
 from agentic_evalkit.reporters import REPORTER_FORMATS
 from agentic_evalkit.runner import EvalRunner
 from agentic_evalkit.selection import planned_total_samples
-from agentic_evalkit.stats import aggregate_run, build_report_aggregates
+from agentic_evalkit.stats import build_report_aggregates
 from agentic_evalkit.targets.callable import CallableTarget
 from agentic_evalkit.targets.http import HttpTarget
 from agentic_evalkit.targets.subprocess import SubprocessTarget
@@ -201,103 +198,6 @@ _KNOWN_ADAPTERS: dict[str, BenchmarkAdapter] = {
     "grounded-citation-tasks@1": GroundedCitationAdapter(),
     "swebench-verified@1": SweBenchVerifiedAdapter(),
 }
-
-
-def _extract_answer(output: object) -> str:
-    if isinstance(output, dict):
-        value = output.get("answer")
-        if value is not None:
-            return str(value)
-    return ""
-
-
-def _build_known_graders() -> dict[str, Grader]:
-    """Construct every grader name the CLI can resolve from a manifest.
-
-    A factory function (rather than a bare module-level dict literal, the
-    prior shape) purely for readability now that building the composite
-    entry takes a few steps; behavior and the resulting mapping's shape are
-    unchanged, still evaluated once at import time.
-    """
-    exact_match = ExactMatchGrader(name="normalized-exact@1", extractor=_extract_answer)
-    exact_match_ci = ExactMatchGrader(
-        name="normalized-exact-ci@1", extractor=_extract_answer, case_fold=True
-    )
-    contains = ContainsGrader(name="contains@1", case_sensitive=True)
-    icontains = ContainsGrader(name="icontains@1", case_sensitive=False)
-    regex = RegexGrader(name="regex@1")
-    is_json = IsJsonGrader(name="is-json@1")
-    # calibration=None means nobody has verified this judge is accurate
-    # enough to trust (there's no track record proving it against
-    # known-correct/incorrect examples). Because of that, JudgeGrader.grade
-    # always forces hard_gate=False -- "never let this result block a
-    # release" -- no matter what gate=True below might otherwise suggest
-    # (design §9). So choosing this grader can never make a run's pass/fail
-    # outcome depend on an unproven judge's opinion.
-    judge_reference = JudgeGrader(
-        ReferenceJudgeClient(), calibration=None, gate=True, name="judge-reference@1"
-    )
-    composite_reference = CompositeGrader(
-        name="composite-reference@1",
-        graders=(
-            # The exact-match check (a deterministic, rule-based grader) is
-            # the one allowed to hard-gate this composite -- i.e. it alone
-            # can fail the run (design §9's rule: "a model judge is never the
-            # first check for anything an objective, rule-based grader can
-            # decide"). The judge grader alongside it only ever contributes
-            # an advisory score: it adds to the overall number but can never
-            # by itself fail the run.
-            WeightedGrader(exact_match, weight=0.7, hard_gate=True),
-            WeightedGrader(
-                JudgeGrader(
-                    ReferenceJudgeClient(), calibration=None, gate=False, name="judge-reference@1"
-                ),
-                weight=0.3,
-                hard_gate=False,
-            ),
-        ),
-    )
-    # A composite check for the "grounded citation" task, where the
-    # rule-based (deterministic) part does almost all the work (ADR-0012).
-    # It has two components: a deterministic grader that checks the basic
-    # mechanics of citation grounding, and an LLM-judge component (here, the
-    # packaged reference client) that would separately judge citation
-    # "sufficiency." The judge component is permanently uncalibrated here --
-    # nobody has proven it's accurate -- so it is wired at weight 0.0: it
-    # still runs and its verdict gets recorded, but it can never move the
-    # score or block a run. The deterministic component is the only one
-    # allowed to hard-gate (i.e. actually fail the run).
-    grounded_citation = build_grounded_citation_grader(judge_client=ReferenceJudgeClient())
-    # Real (not a placeholder/reference) grader for the SWE-bench benchmark
-    # (ADR-0014) -- it actually checks whether a code patch fixes the issue,
-    # using a Docker-based test harness. The module that defines the executor
-    # can be imported even on a plain install (no extra packages needed), but
-    # at run time it reports status UNAVAILABLE unless both the optional
-    # ``agentic-evalkit[swebench]`` extra packages and a running Docker
-    # daemon are actually present. So just registering this grader here
-    # never forces someone who installed the base package (without the
-    # SWE-bench extras) to have docker/swebench importable.
-    swebench_harness = HarnessGrader(
-        executor=SweBenchDockerHarnessExecutor(),
-        predictor=swebench_prediction,
-        benchmark="swebench-verified@1",
-        name="swebench-harness@1",
-    )
-    return {
-        "normalized-exact@1": exact_match,
-        "normalized-exact-ci@1": exact_match_ci,
-        "contains@1": contains,
-        "icontains@1": icontains,
-        "regex@1": regex,
-        "is-json@1": is_json,
-        "judge-reference@1": judge_reference,
-        "composite-reference@1": composite_reference,
-        "grounded-citation@1": grounded_citation,
-        "swebench-harness@1": swebench_harness,
-    }
-
-
-_KNOWN_GRADERS: dict[str, Grader] = _build_known_graders()
 
 
 # --- init ---------------------------------------------------------------
@@ -941,9 +841,7 @@ def components_for_document(
     adapters = dict(_KNOWN_ADAPTERS)
     graders = dict(_KNOWN_GRADERS)
     if document.grader_config is not None:
-        identity = digest(document.grader_config.model_dump(mode="json"))
-        grader_name = f"assertions@1:{identity}"
-        graders[grader_name] = compile_assertions_grader(document.grader_config, name=grader_name)
+        grader_name, graders[grader_name] = assertions_grader(document.grader_config)
         manifest = manifest.model_copy(update={"grader": grader_name})
     if document.field_map is not None:
         identity = digest(document.field_map.model_dump(mode="json"))
@@ -1091,24 +989,6 @@ def _checkpoint_required() -> None:
     )
 
 
-_OBJECTIVE_GRADER_TYPES: frozenset[str] = frozenset(
-    {
-        "exact_match",
-        "schema",
-        "grounded_citation",
-        "harness",
-        "integrity",
-        "contains",
-        "contains_all",
-        "contains_any",
-        "starts_with",
-        "regex",
-        "is_json",
-        "json_schema",
-    }
-)
-
-
 def _parse_fail_on_error(raw: str) -> int | float:
     """Parse ``--fail-on-error`` into an integer count or fractional rate."""
     stripped = raw.strip()
@@ -1196,101 +1076,6 @@ def _merge_run_limits(
     if cli_limits.fail_on_error is not None:
         updates["fail_on_error"] = cli_limits.fail_on_error
     return manifest_limits.model_copy(update=updates) if updates else manifest_limits
-
-
-def _validate_run_gates(*, min_pass_rate: float | None, max_failures: int | None) -> None:
-    if min_pass_rate is not None and (
-        math.isnan(min_pass_rate) or math.isinf(min_pass_rate) or not (0.0 <= min_pass_rate <= 1.0)
-    ):
-        raise ManifestValidationError(
-            message=f"--min-pass-rate must be a finite float in [0.0, 1.0], got {min_pass_rate}",
-            context={
-                "errors": (
-                    {"path": "min_pass_rate", "message": "must be a finite float in [0.0, 1.0]"},
-                )
-            },
-        )
-    if max_failures is not None and max_failures < 0:
-        raise ManifestValidationError(
-            message=f"--max-failures must be a non-negative integer, got {max_failures}",
-            context={"errors": ({"path": "max_failures", "message": "must be >= 0"},)},
-        )
-
-
-def _is_gating_grade(grade: GradeResult) -> bool:
-    """Return whether ``grade`` is eligible to hard-gate a release under ADR-0007."""
-    if grade.hard_gate:
-        return True
-    if grade.grader_type in _OBJECTIVE_GRADER_TYPES:
-        return True
-    if grade.grader_type == "composite":
-        children = grade.evidence.get("children")
-        if isinstance(children, list):
-            return any(
-                isinstance(child, dict) and child.get("hard_gate") is True for child in children
-            )
-    return False
-
-
-def _enforce_calibration_gating(result: EvalRunResult, *, allow_advisory_gate: bool) -> None:
-    """Refuse hard gating when a run has only non-gating grades (ADR-0007)."""
-    if allow_advisory_gate:
-        return
-    graded = [sample.grade for sample in result.samples if sample.grade is not None]
-    if graded and not any(_is_gating_grade(grade) for grade in graded):
-        raise ManifestValidationError(
-            message=(
-                "refusing quality gate on advisory-only grades (hard_gate=False, ADR-0007); "
-                "use a calibrated or objective grader, or pass --allow-advisory-gate"
-            ),
-            context={
-                "errors": (
-                    {
-                        "path": "allow_advisory_gate",
-                        "message": "run contains only non-gating (hard_gate=False) grades",
-                    },
-                )
-            },
-        )
-
-
-def _evaluate_run_gates(
-    result: EvalRunResult,
-    *,
-    min_pass_rate: float | None,
-    max_failures: int | None,
-) -> tuple[bool, list[str]]:
-    """Evaluate active ``run`` quality gates from definitive graded outcomes only."""
-    stats = aggregate_run(result)
-    definitive_total = stats.passed + stats.failed + stats.partial
-    all_passed = True
-    verdicts: list[str] = []
-
-    if min_pass_rate is not None:
-        if definitive_total > 0:
-            observed_rate = stats.passed / definitive_total
-            passed = observed_rate >= min_pass_rate
-            observed_text = f"{observed_rate:.4f} ({stats.passed}/{definitive_total} definitive)"
-        else:
-            passed = False
-            observed_text = "n/a (0/0 definitive)"
-        all_passed = all_passed and passed
-        status_label = "PASS" if passed else "FAIL"
-        verdicts.append(
-            f"gate: {status_label} (metric=pass_rate observed={observed_text} "
-            f"threshold>={min_pass_rate:.4f})"
-        )
-
-    if max_failures is not None:
-        passed = stats.failed <= max_failures
-        all_passed = all_passed and passed
-        status_label = "PASS" if passed else "FAIL"
-        verdicts.append(
-            f"gate: {status_label} (metric=failures observed={stats.failed} "
-            f"threshold<={max_failures})"
-        )
-
-    return (all_passed, verdicts)
 
 
 @app.command()
