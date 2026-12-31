@@ -103,5 +103,16 @@ target:
 
     result = runner.invoke(app, ["run", str(manifest), "--resume"])
 
-    assert result.exit_code != 0
+    assert result.exit_code == 2
     assert "require --checkpoint-dir" in result.output
+
+    retry_without_dir = runner.invoke(app, ["run", str(manifest), "--retry-errors"])
+    assert retry_without_dir.exit_code == 2
+    assert "require --checkpoint-dir" in retry_without_dir.output
+
+    retry_without_resume = runner.invoke(
+        app,
+        ["run", str(manifest), "--checkpoint-dir", str(tmp_path / "ckpt"), "--retry-errors"],
+    )
+    assert retry_without_resume.exit_code == 2
+    assert "--retry-errors requires --resume" in retry_without_resume.output

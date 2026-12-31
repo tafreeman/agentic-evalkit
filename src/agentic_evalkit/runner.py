@@ -76,6 +76,7 @@ from agentic_evalkit.models import (
     RunSummary,
     SampleResult,
     SourceRecord,
+    is_operational_error,
     is_output_spill_error_record,
 )
 from agentic_evalkit.redaction import DEFAULT_REDACTION_POLICY, RedactionPolicy, redact_text
@@ -191,16 +192,7 @@ def _default_id_factory() -> str:
     return uuid4().hex
 
 
-def _is_operational_error(result: SampleResult) -> bool:
-    """Return whether ``result`` represents an operational execution or grader error."""
-    if result.execution.status in (
-        ExecutionStatus.ERROR,
-        ExecutionStatus.FAILED,
-        ExecutionStatus.TIMEOUT,
-        ExecutionStatus.CANCELLED,
-    ):
-        return True
-    return result.grade is not None and result.grade.status is GradeStatus.ERROR
+_is_operational_error = is_operational_error
 
 
 class RunLimitController:

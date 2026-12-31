@@ -358,3 +358,241 @@ async def test_checkpoint_resume_with_changed_grader_reuses_executions(tmp_path:
     assert target_b.calls == []
     assert grader_b_repeat.calls == []
     assert result_repeat.summary.failed == 1
+
+
+class _FiveSampleCatalog:
+    def __init__(self, sample_ids: tuple[str, ...]) -> None:
+        self._sample_ids = sample_ids
+
+    async def resolve(self, ref: DatasetRef) -> ResolvedDataset:
+        return ResolvedDataset(dataset_id=ref.dataset_id, revision="sha256:five")
+
+    async def iter_records(
+        self, dataset: ResolvedDataset, *, offset: int = 0, limit: int | None = None
+    ) -> AsyncIterator[SourceRecord]:
+        end = len(self._sample_ids) if limit is None else min(len(self._sample_ids), offset + limit)
+        for sample_id in self._sample_ids[offset:end]:
+            yield SourceRecord(
+                row_id=sample_id,
+                data={"answer": sample_id},
+                digest=f"sha256:{sample_id}",
+            )
+
+
+class _MixedTarget:
+    def __init__(
+        self,
+        *,
+        fail_ids: set[str],
+        timeout_ids: set[str],
+        cost_by_id: dict[str, float] | None = None,
+        tokens_by_id: dict[str, int] | None = None,
+    ) -> None:
+        self.fail_ids = fail_ids
+        self.timeout_ids = timeout_ids
+        self.cost_by_id = cost_by_id or {}
+        self.tokens_by_id = tokens_by_id or {}
+        self.calls: list[str] = []
+
+    async def execute(
+        self, sample: EvalSample, *, attempt: int, timeout_seconds: float | None
+    ) -> NormalizedExecutionResult:
+        self.calls.append(sample.sample_id)
+        now = datetime.now(UTC)
+        cost = self.cost_by_id.get(sample.sample_id)
+        tokens = self.tokens_by_id.get(sample.sample_id)
+        if sample.sample_id in self.fail_ids:
+            return NormalizedExecutionResult(
+                sample_id=sample.sample_id,
+                attempt=attempt,
+                status=ExecutionStatus.ERROR,
+                started_at=now,
+                finished_at=now,
+                cost_usd=cost,
+                input_tokens=tokens,
+                error={"message": "transient error"},
+            )
+        if sample.sample_id in self.timeout_ids:
+            return NormalizedExecutionResult(
+                sample_id=sample.sample_id,
+                attempt=attempt,
+                status=ExecutionStatus.TIMEOUT,
+                started_at=now,
+                finished_at=now,
+                cost_usd=cost,
+                input_tokens=tokens,
+                error={"message": "timed out"},
+            )
+        return NormalizedExecutionResult(
+            sample_id=sample.sample_id,
+            attempt=attempt,
+            status=ExecutionStatus.COMPLETED,
+            output={"answer": sample.reference},
+            started_at=now,
+            finished_at=now,
+            cost_usd=cost,
+            input_tokens=tokens,
+        )
+
+
+class _MixedGrader:
+    def __init__(self, *, fail_ids: set[str], error_ids: set[str]) -> None:
+        self.fail_ids = fail_ids
+        self.error_ids = error_ids
+        self.calls: list[str] = []
+
+    async def grade(self, sample: EvalSample, execution: NormalizedExecutionResult) -> GradeResult:
+        self.calls.append(sample.sample_id)
+        if sample.sample_id in self.error_ids:
+            status = GradeStatus.ERROR
+            score = None
+        elif sample.sample_id in self.fail_ids:
+            status = GradeStatus.FAIL
+            score = 0.0
+        else:
+            status = GradeStatus.PASS
+            score = 1.0
+        return GradeResult(
+            sample_id=sample.sample_id,
+            grader="fixture",
+            status=status,
+            score=score,
+            created_at=datetime.now(UTC),
+        )
+
+
+@pytest.mark.asyncio
+async def test_retry_errors_reexecutes_only_operational_errors_and_preserves_graded_attempts(
+    tmp_path: Path,
+) -> None:
+    sample_ids = ("s_pass", "s_fail", "s_err", "s_timeout", "s_grade_err")
+    catalog = _FiveSampleCatalog(sample_ids)
+    checkpoint_dir = tmp_path / "checkpoint"
+
+    first_target = _MixedTarget(fail_ids={"s_err"}, timeout_ids={"s_timeout"})
+    first_grader = _MixedGrader(fail_ids={"s_fail"}, error_ids={"s_grade_err"})
+    first_runner = EvalRunner(
+        catalog=catalog,
+        adapters={"fixture": _Adapter()},
+        targets={"fixture": first_target},
+        graders={"fixture": first_grader},
+        artifact_store=ArtifactStore(tmp_path / "artifacts"),
+    )
+    with RunCheckpoint(checkpoint_dir) as checkpoint:
+        first_result = await first_runner.run(_manifest(), checkpoint=checkpoint)
+
+    by_id_first = {item.sample.sample_id: item for item in first_result.samples}
+    assert first_result.summary.passed == 1
+    assert first_result.summary.failed == 1
+    assert first_result.summary.errors == 2
+    assert first_result.summary.timeouts == 1
+
+    # Plain resume skips all saved attempts.
+    plain_target = _MixedTarget(fail_ids=set(), timeout_ids=set())
+    plain_grader = _MixedGrader(fail_ids={"s_fail"}, error_ids=set())
+    plain_runner = EvalRunner(
+        catalog=catalog,
+        adapters={"fixture": _Adapter()},
+        targets={"fixture": plain_target},
+        graders={"fixture": plain_grader},
+        artifact_store=ArtifactStore(tmp_path / "artifacts"),
+    )
+    with RunCheckpoint(checkpoint_dir, resume=True) as checkpoint:
+        plain_result = await plain_runner.run(_manifest(), checkpoint=checkpoint)
+    assert plain_target.calls == []
+    assert plain_grader.calls == []
+    assert plain_result.summary.errors == 2
+    assert plain_result.summary.timeouts == 1
+
+    # Resume with retry_errors re-runs only operational errors and keeps graded results intact.
+    retry_target = _MixedTarget(fail_ids=set(), timeout_ids=set())
+    retry_grader = _MixedGrader(fail_ids={"s_fail"}, error_ids=set())
+    retry_runner = EvalRunner(
+        catalog=catalog,
+        adapters={"fixture": _Adapter()},
+        targets={"fixture": retry_target},
+        graders={"fixture": retry_grader},
+        artifact_store=ArtifactStore(tmp_path / "artifacts"),
+    )
+    with RunCheckpoint(checkpoint_dir, resume=True, retry_errors=True) as checkpoint:
+        retry_result = await retry_runner.run(_manifest(), checkpoint=checkpoint)
+        executions = dict(
+            checkpoint.connection.execute("SELECT sample_id, executions FROM attempts").fetchall()
+        )
+
+    assert retry_target.calls == ["s_err", "s_timeout", "s_grade_err"]
+    assert retry_grader.calls == ["s_err", "s_timeout", "s_grade_err"]
+    assert retry_result.summary.passed == 4
+    assert retry_result.summary.failed == 1
+    assert retry_result.summary.errors == 0
+    assert retry_result.summary.timeouts == 0
+
+    by_id_retry = {item.sample.sample_id: item for item in retry_result.samples}
+    assert by_id_retry["s_pass"] == by_id_first["s_pass"]
+    assert by_id_retry["s_fail"] == by_id_first["s_fail"]
+    assert executions == {
+        "s_pass": 1,
+        "s_fail": 1,
+        "s_err": 2,
+        "s_timeout": 2,
+        "s_grade_err": 2,
+    }
+
+
+@pytest.mark.asyncio
+async def test_retry_errors_seeds_run_limits_only_from_preserved_attempts(
+    tmp_path: Path,
+) -> None:
+    from agentic_evalkit.models import RunLimits
+
+    sample_ids = ("s_ok", "s_err_1", "s_err_2")
+    catalog = _FiveSampleCatalog(sample_ids)
+    checkpoint_dir = tmp_path / "checkpoint"
+
+    # First run: s_ok passes (cost=2.0, tokens=100), s_err_1 errors (cost=5.0, tokens=500)
+    # and trips fail_on_error=1, skipping s_err_2.
+    first_target = _MixedTarget(
+        fail_ids={"s_err_1", "s_err_2"},
+        timeout_ids=set(),
+        cost_by_id={"s_ok": 2.0, "s_err_1": 5.0, "s_err_2": 5.0},
+        tokens_by_id={"s_ok": 100, "s_err_1": 500, "s_err_2": 500},
+    )
+    first_runner = EvalRunner(
+        catalog=catalog,
+        adapters={"fixture": _Adapter()},
+        targets={"fixture": first_target},
+        graders={"fixture": _Grader()},
+        artifact_store=ArtifactStore(tmp_path / "artifacts"),
+    )
+    with RunCheckpoint(checkpoint_dir) as checkpoint:
+        first_result = await first_runner.run(
+            _manifest(), checkpoint=checkpoint, limits=RunLimits(fail_on_error=1)
+        )
+    assert first_result.halt_reason is not None
+    assert first_target.calls == ["s_ok", "s_err_1"]
+
+    # On retry_errors resume, s_err_1 is reset so its prior error, cost (5.0), and tokens (500)
+    # must NOT seed RunLimitController. Only s_ok (cost=2.0, tokens=100, errors=0) is seeded.
+    retry_target = _MixedTarget(
+        fail_ids=set(),
+        timeout_ids=set(),
+        cost_by_id={"s_err_1": 1.5, "s_err_2": 1.5},
+        tokens_by_id={"s_err_1": 50, "s_err_2": 50},
+    )
+    retry_runner = EvalRunner(
+        catalog=catalog,
+        adapters={"fixture": _Adapter()},
+        targets={"fixture": retry_target},
+        graders={"fixture": _Grader()},
+        artifact_store=ArtifactStore(tmp_path / "artifacts"),
+    )
+    with RunCheckpoint(checkpoint_dir, resume=True, retry_errors=True) as checkpoint:
+        retry_result = await retry_runner.run(
+            _manifest(),
+            checkpoint=checkpoint,
+            limits=RunLimits(fail_on_error=1, cost_limit_usd=6.0, token_limit=300),
+        )
+    assert retry_result.halt_reason is None
+    assert retry_target.calls == ["s_err_1", "s_err_2"]
+    assert retry_result.summary.passed == 3
+    assert retry_result.summary.errors == 0

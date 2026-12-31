@@ -33,6 +33,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   calls. `EvalRunner.rescore` does the same from Python. If you change only the
   grader, `run --resume` now keeps the finished attempts and grades them again
   instead of refusing the checkpoint.
+- `run --resume --retry-errors` and `experiments resume --retry-errors` run
+  again only the attempts that hit an error or a timeout, and keep every graded
+  one. The old error leaves the checkpoint when its attempt is queued again.
 
 ### Changed
 
