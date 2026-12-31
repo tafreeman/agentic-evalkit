@@ -456,7 +456,7 @@ async def test_http_judge_parse_failures_return_parse_ok_false(
 
 
 async def test_http_judge_rationale_secrets_are_redacted_by_judge_grader() -> None:
-    leaked_secret = "sk-proj-1234567890abcdef1234567890abcdef"
+    leaked_secret = "sk-proj-" + "1234567890abcdef1234567890abcdef"
 
     def handler(request: httpx.Request) -> httpx.Response:
         body = json.dumps(

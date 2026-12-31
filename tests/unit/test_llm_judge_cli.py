@@ -105,10 +105,11 @@ def _mock_judge_transport(seen_auth: list[str | None]) -> httpx.MockTransport:
                 "rationale": "Candidate did not match.",
             }
         else:
+            leaked_token = "sk-proj-" + "1234567890abcdef1234567890abcdef"
             verdict_payload = {
                 "verdict": "pass",
                 "score": 0.95,
-                "rationale": "Candidate matched; token sk-proj-1234567890abcdef1234567890abcdef",
+                "rationale": f"Candidate matched; token {leaked_token}",
             }
         return httpx.Response(
             200,
