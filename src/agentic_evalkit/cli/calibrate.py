@@ -41,6 +41,7 @@ from pydantic import ValidationError
 from rich.table import Table
 from rich.text import Text
 
+from agentic_evalkit.cli._scoring import build_llm_judge_client
 from agentic_evalkit.cli.app import (
     ExitCode,
     app,
@@ -66,7 +67,8 @@ from agentic_evalkit.graders.measure import (
     DEFAULT_PASS_SCORE_THRESHOLD,
     measure_calibration,
 )
-from agentic_evalkit.models import DatasetRef, LabeledJudgeSample
+from agentic_evalkit.manifest import load_manifest
+from agentic_evalkit.models import DatasetRef, LabeledJudgeSample, LlmJudgeGraderConfig
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Coroutine
@@ -233,6 +235,32 @@ def _format_rate(rate: float | None) -> str:
     return "n/a (no samples)" if rate is None else f"{rate:.4f}"
 
 
+def _load_manifest_judge(manifest_path: Path) -> tuple[JudgeClient, float]:
+    """Resolve an ``llm-judge@1`` manifest into its live HTTP judge client and pass threshold."""
+    document = load_manifest(manifest_path)
+    if document.manifest.grader != "llm-judge@1" or not isinstance(
+        document.grader_config, LlmJudgeGraderConfig
+    ):
+        raise ManifestValidationError(
+            message=(
+                f"manifest {manifest_path} uses grader {document.manifest.grader!r}; "
+                "--manifest calibration requires grader 'llm-judge@1'"
+            ),
+            context={
+                "errors": (
+                    {
+                        "path": "grader",
+                        "message": "calibrate --manifest requires grader 'llm-judge@1'",
+                    },
+                )
+            },
+        )
+    return (
+        build_llm_judge_client(document.grader_config),
+        document.grader_config.pass_score_threshold,
+    )
+
+
 @app.command()
 def calibrate(
     labeled_set: Annotated[
@@ -244,12 +272,19 @@ def calibrate(
         typer.Option("--output", "-o", help="Where to write the calibration artifact JSON."),
     ],
     judge: Annotated[
-        str,
+        str | None,
         typer.Option(
             "--judge",
             help="Judge to measure: 'reference', or an import string 'module.path:factory'.",
         ),
-    ] = _REFERENCE_JUDGE_NAME,
+    ] = None,
+    manifest: Annotated[
+        Path | None,
+        typer.Option(
+            "--manifest",
+            help="Manifest YAML file defining an llm-judge@1 grader to calibrate.",
+        ),
+    ] = None,
     calibration_id: Annotated[
         str | None,
         typer.Option("--calibration-id", help="Name for this calibration. Default: derived."),
@@ -259,12 +294,12 @@ def calibrate(
         typer.Option("--threshold", help="The judge's own pass bar for the measured TPR/TNR."),
     ] = PROJECT_MIN_TPR,
     pass_score_threshold: Annotated[
-        float,
+        float | None,
         typer.Option(
             "--pass-score-threshold",
             help="Score at or above which a judge verdict counts as 'good'.",
         ),
-    ] = DEFAULT_PASS_SCORE_THRESHOLD,
+    ] = None,
     concurrency: Annotated[
         int,
         typer.Option(
@@ -287,12 +322,34 @@ def calibrate(
     the JSON payload, where it can carry its reason.
     """
 
-    def _action() -> tuple[tuple[LabeledJudgeSample, ...], str, JudgeClient]:
-        judge_client = _load_judge(judge)
+    def _action() -> tuple[tuple[LabeledJudgeSample, ...], str, JudgeClient, float]:
+        if manifest is not None and judge is not None:
+            raise ManifestValidationError(
+                message="choose either --manifest or --judge, not both",
+                context={
+                    "errors": ({"path": "manifest", "message": "cannot be combined with --judge"},)
+                },
+            )
+        if manifest is not None:
+            judge_client, manifest_pass_threshold = _load_manifest_judge(manifest)
+            effective_pass_threshold = (
+                pass_score_threshold
+                if pass_score_threshold is not None
+                else manifest_pass_threshold
+            )
+        else:
+            judge_client = _load_judge(judge if judge is not None else _REFERENCE_JUDGE_NAME)
+            effective_pass_threshold = (
+                pass_score_threshold
+                if pass_score_threshold is not None
+                else DEFAULT_PASS_SCORE_THRESHOLD
+            )
         samples, revision = _run_async(lambda: _read_labeled_set(labeled_set))
-        return samples, revision, judge_client
+        return samples, revision, judge_client, effective_pass_threshold
 
-    samples, revision, judge_client = run_cli_command(_action, debug=debug)
+    samples, revision, judge_client, effective_pass_threshold = run_cli_command(
+        _action, debug=debug
+    )
 
     def _measure() -> CalibrationArtifact:
         return _run_async(
@@ -304,7 +361,7 @@ def calibrate(
                 # labeled set can never quietly share an identity.
                 calibration_id=calibration_id or f"{labeled_set.stem}-{revision[7:19]}",
                 threshold=threshold,
-                pass_score_threshold=pass_score_threshold,
+                pass_score_threshold=effective_pass_threshold,
                 concurrency=concurrency,
             )
         )

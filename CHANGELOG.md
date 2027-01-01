@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Manifests take `grader: llm-judge@1`, which grades with any OpenAI-compatible chat
+  endpoint. Set the URL, the model, a rubric and the name of the environment variable
+  that holds the key. `calibrate --manifest` measures that judge on a labeled set, and
+  it can only fail a build once it has a calibration.
 - `init --template local-qa` writes a manifest, a three-question dataset and a
   target that runs offline. `--target-kind`, `--target-callable`, `--target-cmd`,
   `--target-url` and `--credential-hook` point a preset or a template at your own

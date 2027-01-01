@@ -45,6 +45,8 @@ from agentic_evalkit.models.execution import (
     is_output_spill_error_record,
 )
 from agentic_evalkit.models.grades import GradeResult, GradeStatus
+from agentic_evalkit.models.llm_judge import LlmJudgeGraderConfig
+from agentic_evalkit.models.rubric import Rubric, RubricCriterion
 from agentic_evalkit.models.runs import (
     DatasetSelection,
     EvalRunManifest,
@@ -88,10 +90,13 @@ __all__ = [
     "IsJsonAssertion",
     "JsonSchemaAssertion",
     "LabeledJudgeSample",
+    "LlmJudgeGraderConfig",
     "NormalizedExecutionResult",
     "RegexAssertion",
     "RegexFlagName",
     "ResolvedDataset",
+    "Rubric",
+    "RubricCriterion",
     "RunHaltReason",
     "RunLimitKind",
     "RunLimits",
