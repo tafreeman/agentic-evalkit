@@ -14,10 +14,12 @@ public model.
 | Your system is already importable Python | `CallableTarget` |
 | Your system runs as a separate process or language, or you want strict process isolation | `SubprocessTarget` |
 | Your system is a deployed HTTP service (an agent API, a hosted endpoint) | `HttpTarget` |
+| You are evaluating a model directly, through OpenAI, an OpenAI-compatible server or Anthropic | `OpenAiTarget` or `AnthropicTarget` |
 | Your system is a tool behind an MCP stdio server | `McpTarget` ([ADR-0021](../adr/0021-mcp-stdio-execution-target.md)) |
 | You are grading Claude itself and hold a Claude subscription rather than an API key | `ClaudeAgentTarget` ([ADR-0025](../adr/0025-claude-subscription-execution-target.md)) |
 
-A CLI manifest can build only `callable`, `subprocess`, and `http` targets.
+A CLI manifest can build `callable`, `subprocess`, `http`, `openai` and
+`anthropic` targets.
 `McpTarget` and `ClaudeAgentTarget` are constructed in Python.
 
 ## `CallableTarget`
@@ -128,10 +130,44 @@ secrets out of manifests, run artifacts, and version control.
   from a connection or application error. The CLI's HTTP client also has a fixed
   30-second limit on waiting for a response. A slower response is retried, then
   recorded as an `error`, even if the manifest's `timeout_seconds` is higher.
-- **Redaction.** `Authorization` and `Proxy-Authorization` headers are replaced
-  with `***redacted***` in every recorded evidence field.
+- **Redaction.** `Authorization`, `Proxy-Authorization` and `x-api-key` headers
+  are replaced with `***redacted***` in every recorded evidence field.
 
 For a full worked example, see the [HTTP agent example](http-agent-example.md).
+
+## `OpenAiTarget` and `AnthropicTarget`
+
+These two call a model API straight from a manifest, so you don't need a
+wrapper around it. They use `httpx` from the base install, with no provider SDK.
+
+```yaml
+target:
+  kind: openai                      # or anthropic
+  model: your-model-name
+  system_prompt: Answer with the number only.
+  prompt_field: question
+  temperature: 0
+```
+
+- **Endpoint.** `openai` posts to `/v1/chat/completions` and `anthropic` posts to
+  `/v1/messages`. Set `base_url` to use a compatible server.
+- **Credentials.** The key comes from `OPENAI_API_KEY` or `ANTHROPIC_API_KEY`, or
+  from the variable that `credential_hook` names. With a `base_url` and no
+  `credential_hook`, no key is sent, so your key never goes to another host by
+  accident.
+- **Prompt.** `prompt_field` picks one input field, and `prompt_template` is a
+  Jinja2 template. With neither, the target uses the first of `prompt`,
+  `question`, `input`, `text` and `query` that holds a string, and otherwise
+  sends the whole input as JSON.
+- **Output.** The reply is stored under `output_key`, which is `answer` by
+  default, next to the token counts and the model name that the API returned.
+- **Output limit.** `openai` sends `max_tokens`. Some OpenAI reasoning models
+  refuse that parameter, so leave it out for them. `anthropic` always needs a
+  limit, and the default is 1024.
+- **Retries.** As for `HttpTarget`, plus HTTP 500 and 529.
+
+Every setting that changes the request is part of the target fingerprint, so
+`compare` refuses two runs that used different ones.
 
 ## `McpTarget`
 

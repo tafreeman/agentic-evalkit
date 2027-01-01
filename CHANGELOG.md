@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- A manifest can set `target.kind` to `openai` or `anthropic` to evaluate a model
+  directly, including one behind an OpenAI-compatible server. `OpenAiTarget` and
+  `AnthropicTarget` do the same from Python. They need no provider SDK.
 - Manifests take `grader: llm-judge@1`, which grades with any OpenAI-compatible chat
   endpoint. Set the URL, the model, a rubric and the name of the environment variable
   that holds the key. `calibrate --manifest` measures that judge on a labeled set, and
@@ -72,6 +75,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- An HTTP target's key no longer reaches the saved result when it holds a space
+  or a line break. `httpx` refuses such a header with an error that quotes the
+  whole value, and that text was recorded as the error message.
+- `HttpTarget` also redacts `x-api-key` headers.
 - `compare_study_runs` raised `OverflowError` for a study with 1023 or more
   discordant instances, because its McNemar p-value divided by a float power
   of two. It now shares the integer arithmetic `compare_experiment_arms`
