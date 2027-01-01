@@ -194,6 +194,8 @@ def _manifest_params(run: EvalRunResult) -> dict[str, str]:
         "selection.sample_ids": (
             ",".join(manifest.selection.sample_ids) if manifest.selection.sample_ids else None
         ),
+        "selection.shuffle": manifest.selection.shuffle,
+        "selection.shuffle_seed": manifest.selection.shuffle_seed,
         "dataset.provider": manifest.dataset_ref.provider,
         "dataset.id": dataset.dataset_id,
         "dataset.revision": dataset.revision,

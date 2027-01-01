@@ -18,18 +18,30 @@ class DatasetSelection(FrozenModel):
 
     Attributes:
         offset: How many rows to skip from the start (or from the start of
-            the matched subset when ``sample_ids`` or ``filter`` is set).
+            the matched, optionally shuffled subset when ``sample_ids``,
+            ``filter``, or ``shuffle`` is set).
         limit: The maximum number of rows to use. Left unset to mean "no
             limit."
         filter: An optional filter expression narrowing which rows count.
-        sample_ids: Optional exact sample IDs to select in dataset order.
-            Empty means all samples are eligible.
+        sample_ids: Optional exact sample IDs to select in dataset order
+            (or in shuffled order when ``shuffle`` is ``True``). Empty means
+            all samples are eligible.
+        shuffle: When ``True``, deterministically shuffle all eligible
+            samples (after ``sample_ids`` and ``filter`` checks) before
+            applying ``offset`` and ``limit`` slicing.
+        shuffle_seed: Optional integer seed used when ``shuffle`` is
+            ``True``. When omitted, the runner falls back to
+            ``manifest.sampling.seed`` and then ``0``. Setting
+            ``shuffle_seed`` while ``shuffle`` is ``False`` is rejected
+            during manifest validation.
     """
 
     offset: int = 0
     limit: int | None = None
     filter: str | None = None
     sample_ids: tuple[str, ...] = ()
+    shuffle: bool = False
+    shuffle_seed: int | None = None
 
 
 class SamplingPolicy(FrozenModel):
