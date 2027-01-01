@@ -823,7 +823,7 @@ def _resolve_provider_token(
     env_var = credential_hook or (default_env_var if base_url is None else None)
     if env_var is None:
         return None
-    token = os.environ.get(env_var)
+    token = os.environ.get(env_var, "").strip()
     if not token:
         if credential_hook is not None:
             message = (

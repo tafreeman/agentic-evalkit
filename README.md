@@ -24,6 +24,7 @@ It is an evaluation tool, not an agent framework, so it never runs your agent's 
   - `CallableTarget` calls a Python function.
   - `SubprocessTarget` runs a separate program that reads one JSON line and writes one JSON line.
   - `HttpTarget` calls a web service that accepts a JSON POST request.
+  - `OpenAiTarget` and `AnthropicTarget` call a model API directly, including OpenAI-compatible servers.
   - `McpTarget` calls a tool behind an MCP server, which it starts as a local process. MCP (Model Context Protocol) is a standard way for AI tools to talk to each other.
   - `ClaudeAgentTarget` grades Claude itself through a Claude subscription sign-in instead of an API key.
 - **Grades objective checks first.** Exact-match, schema, and test-based checks run before any AI judge, and a judge score can never override a hard requirement such as "the tests must pass".

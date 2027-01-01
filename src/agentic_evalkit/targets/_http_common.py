@@ -73,6 +73,20 @@ def parse_retry_after(response: httpx.Response) -> float | None:
         return None
 
 
+def _transport_error_message(exc: httpx.TransportError) -> str:
+    """Describe a transport error without repeating a credential.
+
+    httpx refuses an illegal header before sending it, and its error quotes the
+    whole value. A key with a trailing newline would end up in the saved result.
+    """
+    if isinstance(exc, httpx.LocalProtocolError):
+        return (
+            "the request could not be sent because a header or the URL is not valid; "
+            "check the credential for spaces or line breaks"
+        )
+    return str(exc)
+
+
 async def backoff(
     retry_index: int,
     *,
@@ -215,7 +229,7 @@ async def _post_loop(
             response = await client.post(url, json=payload, headers=raw_headers)
         except httpx.TransportError as exc:
             last_error_type = type(exc).__name__
-            last_error_message = str(exc)
+            last_error_message = _transport_error_message(exc)
             if retry_index < max_retries:
                 await backoff(
                     retry_index,

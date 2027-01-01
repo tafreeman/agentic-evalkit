@@ -361,3 +361,24 @@ async def test_openai_redacts_authorization_and_x_api_key_headers() -> None:
         assert recorded["Authorization"] == "***redacted***"
         assert recorded["X-API-Key"] == "***redacted***"
         assert recorded["X-Trace"] == "trace-1"
+
+
+@pytest.mark.asyncio
+async def test_openai_target_never_records_a_key_that_httpx_refuses_to_send() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        value = request.headers["authorization"]
+        raise httpx.LocalProtocolError(f"Illegal header value {value!r}")
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    target = OpenAiTarget(
+        client=client,
+        model="gpt-4o-mini",
+        headers=lambda: {"Authorization": "Bearer my-private-value "},
+        sleep=_no_op_sleep,
+    )
+    result = await target.execute(_sample(), attempt=1, timeout_seconds=5.0)
+    await client.aclose()
+
+    assert result.status is ExecutionStatus.ERROR
+    assert "my-private-value" not in result.model_dump_json()
+    assert "check the credential" in result.model_dump_json()
