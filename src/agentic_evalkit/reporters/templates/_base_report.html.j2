@@ -145,6 +145,152 @@
     color: var(--text-muted);
     font-size: 13px;
   }
+  details.meta-extra {
+    margin-bottom: 12px;
+    font-size: 12px;
+    color: var(--text-muted);
+  }
+  details.meta-extra summary {
+    cursor: pointer;
+    font-weight: 500;
+    user-select: none;
+  }
+  details.meta-extra summary:focus-visible {
+    outline: 2px solid var(--primary-container);
+    outline-offset: 2px;
+    border-radius: 4px;
+  }
+  .meta-extra-grid {
+    display: grid;
+    grid-template-columns: max-content 1fr;
+    gap: 4px 14px;
+    margin: 8px 0 0;
+    padding: 10px 12px;
+    background: var(--surface-subtle);
+    border: 1px solid var(--border-soft);
+    border-radius: 6px;
+  }
+  .meta-extra-grid dt { font-weight: 600; color: var(--text-muted); }
+  .meta-extra-grid dd { margin: 0; font-family: var(--font-mono); color: var(--text); word-break: break-all; }
+  details.provenance-panel {
+    margin: 0 0 14px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--bg);
+    overflow: hidden;
+  }
+  details.provenance-panel summary {
+    list-style: none;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 10px 14px;
+    background: var(--bg);
+    color: var(--text);
+    font-size: 13px;
+    font-weight: 600;
+  }
+  details.provenance-panel summary::-webkit-details-marker {
+    display: none;
+  }
+  details.provenance-panel summary:hover {
+    background: var(--surface-subtle);
+  }
+  .provenance-summary-left {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .provenance-chevron {
+    display: inline-block;
+    font-size: 11px;
+    color: var(--text-muted);
+    transition: transform 0.12s ease;
+  }
+  details.provenance-panel[open] .provenance-chevron {
+    transform: rotate(90deg);
+  }
+  .provenance-summary-meta {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--text-muted);
+    font-variant-numeric: tabular-nums;
+  }
+  .provenance-table-wrap {
+    border-top: 1px solid var(--border);
+    overflow-x: auto;
+  }
+  .provenance-table th {
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    padding: 8px 14px;
+  }
+  .provenance-table td {
+    padding: 8px 14px;
+    border-bottom: 1px solid var(--border-soft);
+    font-size: 12px;
+  }
+  .provenance-table tbody tr:last-child td {
+    border-bottom: none;
+  }
+  .provenance-table tbody tr:hover {
+    background: var(--surface-subtle);
+  }
+  .provenance-table tbody tr.is-waived {
+    background: #fff9f8;
+  }
+  .provenance-table tbody tr.is-waived:hover {
+    background: #fff2f0;
+  }
+  .provenance-field-cell {
+    color: var(--text-muted);
+    font-weight: 500;
+    white-space: nowrap;
+  }
+  .provenance-field-wrap {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .provenance-value {
+    font-family: var(--font-mono);
+    color: var(--text);
+    word-break: break-word;
+  }
+  .provenance-value.is-muted {
+    color: var(--text-muted);
+  }
+  .waived-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 6px;
+    border-radius: 4px;
+    background: var(--fail-bg);
+    border: 1px solid var(--fail-border);
+    color: var(--fail-fg);
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 1.4;
+  }
+  .provenance-warning-banner {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 0 0 12px;
+    padding: 10px 14px;
+    border-radius: 8px;
+    background: #fff4f3;
+    border: 1px solid var(--fail-border);
+    color: var(--fail-fg);
+    font-size: 13px;
+  }
+  .provenance-warning-icon {
+    flex-shrink: 0;
+    width: 16px;
+    height: 16px;
+  }
   .toolbar {
     display: flex;
     flex-wrap: wrap;
@@ -398,6 +544,13 @@
     font-weight: 600;
     border-bottom-color: var(--primary);
   }
+  .drawer-tab.drawer-tab-error {
+    color: var(--fail-fg);
+  }
+  .drawer-tab.drawer-tab-error[aria-selected="true"] {
+    color: var(--fail-fg);
+    border-bottom-color: var(--fail-fg);
+  }
   .drawer-panel {
     padding: 16px;
     min-width: 0;
@@ -435,12 +588,53 @@
   .pane-stack > * {
     min-width: 0;
   }
+  .inline-error-banner {
+    margin-bottom: 16px;
+  }
+  .code-block {
+    min-width: 0;
+  }
   .block-header {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
     gap: 8px;
     margin-bottom: 6px;
+  }
+  .block-header-meta {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+  .block-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+  .block-action-btn {
+    height: 24px;
+    padding: 0 8px;
+    border-radius: 5px;
+    border: 1px solid var(--border-control);
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--font-sans);
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 1;
+    cursor: pointer;
+    transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+  }
+  .block-action-btn:hover {
+    background: var(--surface-low);
+  }
+  .block-action-btn:focus-visible {
+    outline: 2px solid var(--primary-container);
+    outline-offset: 2px;
   }
   .block-title {
     font-size: 12px;
@@ -452,6 +646,27 @@
     font-family: var(--font-mono);
     font-size: 11px;
     color: var(--text-muted);
+  }
+  .code-block.is-error {
+    border: 1px solid var(--fail-border);
+    border-radius: 6px;
+    background: #fff0ee;
+    overflow: hidden;
+  }
+  .code-block.is-error .block-header {
+    margin-bottom: 0;
+    padding: 8px 12px;
+    background: #ffe4e0;
+    border-bottom: 1px solid var(--fail-border);
+  }
+  .code-block.is-error .block-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 8px;
+    border-radius: 999px;
+    background: var(--fail-fg);
+    color: var(--on-primary);
+    font-weight: 600;
   }
   pre.code-box {
     margin: 0;
@@ -471,10 +686,18 @@
     max-height: 360px;
     overflow: auto;
   }
+  pre.code-box.is-expanded {
+    max-height: none;
+  }
   pre.code-box.is-error {
     background: #fff0ee;
     border-color: var(--fail-border);
     color: var(--fail-fg);
+  }
+  .code-block.is-error pre.code-box.is-error {
+    border: none;
+    border-radius: 0;
+    background: transparent;
   }
   .empty-state {
     padding: 16px;
@@ -484,6 +707,47 @@
     background: var(--surface-subtle);
     border: 1px dashed var(--border);
     border-radius: 6px;
+  }
+  .kv-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(220px, 100%), 1fr));
+    gap: 10px;
+  }
+  .two-col .kv-grid {
+    grid-template-columns: repeat(auto-fill, minmax(min(170px, 100%), 1fr));
+  }
+  .kv-card {
+    padding: 10px 12px;
+    background: var(--surface-subtle);
+    border: 1px solid var(--border-soft);
+    border-radius: 6px;
+  }
+  .kv-card-label {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--text-muted);
+    margin-bottom: 2px;
+  }
+  .kv-card-value {
+    font-family: var(--font-mono);
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text);
+    word-break: break-word;
+  }
+  .tool-call-card {
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    overflow: hidden;
+    margin-bottom: 10px;
+  }
+  .tool-call-head {
+    padding: 6px 12px;
+    background: var(--surface-low);
+    border-bottom: 1px solid var(--border-soft);
+    font-family: var(--font-mono);
+    font-size: 12px;
+    font-weight: 600;
   }
   tbody tr.table-empty-row td {
     padding: 28px 16px;
@@ -609,20 +873,194 @@
     return node;
   }
 
-  function codeBlock(title, badgeText, content, isError) {
-    var wrap = el("div");
-    var header = el("div", "block-header");
-    header.appendChild(el("span", isError ? "block-title block-title-error" : "block-title", title));
-    if (badgeText) {
-      header.appendChild(el("span", "block-badge", badgeText));
+  var codeBlockSeq = 0;
+
+  function fallbackCopyText(text) {
+    return new Promise(function (resolve, reject) {
+      var prevActive = document.activeElement;
+      var ta = document.createElement("textarea");
+      ta.value = text;
+      ta.setAttribute("readonly", "");
+      ta.style.position = "fixed";
+      ta.style.top = "-9999px";
+      ta.style.left = "-9999px";
+      document.body.appendChild(ta);
+      ta.focus();
+      ta.select();
+      var ok = false;
+      try {
+        ok = document.execCommand("copy");
+      } catch (_err) {
+        ok = false;
+      }
+      document.body.removeChild(ta);
+      if (prevActive && typeof prevActive.focus === "function") {
+        prevActive.focus();
+      }
+      if (ok) {
+        resolve();
+      } else {
+        reject(new Error("Copy failed"));
+      }
+    });
+  }
+
+  function copyTextToClipboard(text) {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+      return navigator.clipboard.writeText(text).catch(function () {
+        return fallbackCopyText(text);
+      });
     }
-    wrap.appendChild(header);
-    var pre = el("pre", isError ? "code-box is-error" : "code-box", content);
+    return fallbackCopyText(text);
+  }
+
+  function codeBlock(title, badgeText, content, isError) {
+    var rawText = content !== undefined && content !== null ? String(content) : "";
+    var blockLabel = title || "Code output";
+    var wrap = el("div", isError ? "code-block is-error" : "code-block");
+    var header = el("div", "block-header");
+    var meta = el("div", "block-header-meta");
+    meta.appendChild(el("span", isError ? "block-title block-title-error" : "block-title", title));
+    if (badgeText) {
+      meta.appendChild(el("span", "block-badge", badgeText));
+    }
+    header.appendChild(meta);
+
+    var pre = el("pre", isError ? "code-box is-error" : "code-box", rawText);
+    codeBlockSeq += 1;
+    pre.id = "code-box-" + String(codeBlockSeq);
     pre.setAttribute("tabindex", "0");
     pre.setAttribute("role", "region");
-    pre.setAttribute("aria-label", title || "Code output");
+    pre.setAttribute("aria-label", blockLabel);
+
+    var actions = el("div", "block-actions");
+    var copyBtn = el("button", "block-action-btn", "Copy");
+    copyBtn.type = "button";
+    copyBtn.setAttribute("aria-label", "Copy " + blockLabel);
+    var copyTimer = null;
+    copyBtn.addEventListener("click", function (ev) {
+      ev.stopPropagation();
+      if (copyTimer !== null) {
+        window.clearTimeout(copyTimer);
+        copyTimer = null;
+      }
+      copyTextToClipboard(rawText).then(function () {
+        copyBtn.textContent = "Copied";
+        copyBtn.setAttribute("aria-label", "Copied " + blockLabel);
+        copyTimer = window.setTimeout(function () {
+          copyTimer = null;
+          copyBtn.textContent = "Copy";
+          copyBtn.setAttribute("aria-label", "Copy " + blockLabel);
+        }, 1500);
+      }).catch(function () {
+        copyBtn.textContent = "Copy failed";
+        copyBtn.setAttribute("aria-label", "Copy failed for " + blockLabel);
+        copyTimer = window.setTimeout(function () {
+          copyTimer = null;
+          copyBtn.textContent = "Copy";
+          copyBtn.setAttribute("aria-label", "Copy " + blockLabel);
+        }, 1500);
+      });
+    });
+
+    var expandBtn = el("button", "block-action-btn", "Expand");
+    expandBtn.type = "button";
+    expandBtn.setAttribute("aria-expanded", "false");
+    expandBtn.setAttribute("aria-controls", pre.id);
+    expandBtn.setAttribute("aria-label", "Expand " + blockLabel);
+    expandBtn.addEventListener("click", function (ev) {
+      ev.stopPropagation();
+      var expanded = pre.classList.toggle("is-expanded");
+      expandBtn.setAttribute("aria-expanded", String(expanded));
+      expandBtn.textContent = expanded ? "Collapse" : "Expand";
+      expandBtn.setAttribute("aria-label", (expanded ? "Collapse " : "Expand ") + blockLabel);
+    });
+
+    actions.appendChild(copyBtn);
+    actions.appendChild(expandBtn);
+    header.appendChild(actions);
+
+    wrap.appendChild(header);
     wrap.appendChild(pre);
     return wrap;
+  }
+
+  function kvCard(label, value) {
+    var card = el("div", "kv-card");
+    card.appendChild(el("div", "kv-card-label", label));
+    card.appendChild(el("div", "kv-card-value", value));
+    return card;
+  }
+
+  function fmtNum(val, suffix, digits) {
+    if (val === null || val === undefined) {
+      return "-";
+    }
+    var num = Number(val);
+    if (isNaN(num)) {
+      return "-";
+    }
+    var formatted = digits !== undefined ? num.toFixed(digits) : num.toLocaleString();
+    return suffix ? formatted + suffix : formatted;
+  }
+
+  function computeTotalTokens(exec) {
+    if (!exec) {
+      return null;
+    }
+    if ((exec.input_tokens !== null && exec.input_tokens !== undefined) ||
+        (exec.output_tokens !== null && exec.output_tokens !== undefined)) {
+      return (exec.input_tokens || 0) + (exec.output_tokens || 0);
+    }
+    return null;
+  }
+
+  function renderToolCallCards(container, toolCalls, emptyMessage) {
+    var calls = Array.isArray(toolCalls) ? toolCalls : [];
+    if (calls.length === 0) {
+      container.appendChild(el("div", "empty-state", emptyMessage || "No tool calls recorded."));
+      return;
+    }
+    calls.forEach(function (call, idx) {
+      var card = el("div", "tool-call-card");
+      var callName = (call && (call.name || call.tool || call.function)) ? String(call.name || call.tool || call.function) : "tool_call";
+      card.appendChild(el("div", "tool-call-head", "#" + (idx + 1) + " " + callName));
+      var body = el("pre", "code-box", safeStringify(call));
+      body.setAttribute("tabindex", "0");
+      body.setAttribute("role", "region");
+      body.setAttribute("aria-label", "Tool call #" + (idx + 1) + " " + callName);
+      body.style.border = "none";
+      body.style.borderRadius = "0";
+      card.appendChild(body);
+      container.appendChild(card);
+    });
+  }
+
+  function renderTelemetryGrid(container, exec, options) {
+    var e = exec || {};
+    var opts = options || {};
+    var totalTokens = computeTotalTokens(e);
+    var telGrid = el("div", "kv-grid");
+    telGrid.appendChild(kvCard("Execution Status", e.status || "-"));
+    telGrid.appendChild(kvCard("Attempt", String(e.attempt || 1)));
+    telGrid.appendChild(kvCard("Latency (ms)", fmtNum(e.latency_ms, " ms")));
+    telGrid.appendChild(kvCard("Input Tokens", fmtNum(e.input_tokens)));
+    telGrid.appendChild(kvCard("Output Tokens", fmtNum(e.output_tokens)));
+    telGrid.appendChild(kvCard("Total Tokens", fmtNum(totalTokens)));
+    telGrid.appendChild(kvCard("Cost (USD)", e.cost_usd !== null && e.cost_usd !== undefined ? "$" + Number(e.cost_usd).toFixed(6) : "-"));
+    telGrid.appendChild(kvCard("Model Name", e.model_name || "-"));
+    if (opts.includeExtended) {
+      telGrid.appendChild(kvCard("Target Fingerprint", e.target_fingerprint || "-"));
+      telGrid.appendChild(kvCard("Started At", e.started_at || "-"));
+      telGrid.appendChild(kvCard("Finished At", e.finished_at || "-"));
+    }
+    container.appendChild(telGrid);
+    if (opts.includeExtended && e.trace_refs && e.trace_refs.length > 0) {
+      var traceWrap = el("div");
+      traceWrap.style.marginTop = "12px";
+      traceWrap.appendChild(codeBlock("Trace References", "", e.trace_refs.join("\n"), false));
+      container.appendChild(traceWrap);
+    }
   }
 
   function parseNumeric(row, attr) {
@@ -691,7 +1129,7 @@
     }
 
     tabs.forEach(function (t, i) {
-      var btn = el("button", "drawer-tab", t.label);
+      var btn = el("button", t.isError ? "drawer-tab drawer-tab-error" : "drawer-tab", t.label);
       btn.type = "button";
       btn.setAttribute("role", "tab");
       btn.id = idPrefix + "-tab-" + t.id;

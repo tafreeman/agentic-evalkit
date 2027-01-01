@@ -172,7 +172,7 @@ def _records() -> tuple[SourceRecord, ...]:
     )
 
 
-def _manifest(selection: DatasetSelection) -> EvalRunManifest:
+def _manifest(selection: DatasetSelection, *, sampling_seed: int | None = 7) -> EvalRunManifest:
     return EvalRunManifest(
         run_name="selection-test",
         dataset_ref=DatasetRef(provider="local", dataset_id="fixture", split="test"),
@@ -180,7 +180,7 @@ def _manifest(selection: DatasetSelection) -> EvalRunManifest:
         grader="exact@1",
         target_name="target-a",
         selection=selection,
-        sampling=SamplingPolicy(seed=7, temperature=0.0, attempts=1),
+        sampling=SamplingPolicy(seed=sampling_seed, temperature=0.0, attempts=1),
         attempts=1,
     )
 
@@ -333,3 +333,154 @@ async def test_compare_runs_succeeds_between_targeted_subset_and_full_baseline(
     assert comparison.left_only_count == 3
     assert comparison.right_only_count == 0
     assert comparison.estimate == pytest.approx(1.0)
+
+
+async def test_shuffle_is_deterministic_and_depends_on_seed(tmp_path: Path) -> None:
+    import random
+
+    all_ids = [f"gsm8k:{i}" for i in range(5)]
+    expected_11 = list(all_ids)
+    random.Random(11).shuffle(expected_11)  # noqa: S311 -- deterministic test fixture
+    expected_99 = list(all_ids)
+    random.Random(99).shuffle(expected_99)  # noqa: S311 -- deterministic test fixture
+    assert expected_11 != all_ids
+    assert expected_11 != expected_99
+
+    catalog_a = _TrackingCatalog(_records())
+    result_a = await _runner(catalog_a, tmp_path / "a").run(
+        _manifest(DatasetSelection(shuffle=True, shuffle_seed=11))
+    )
+    catalog_b = _TrackingCatalog(_records())
+    result_b = await _runner(catalog_b, tmp_path / "b").run(
+        _manifest(DatasetSelection(shuffle=True, shuffle_seed=11))
+    )
+    catalog_c = _TrackingCatalog(_records())
+    result_c = await _runner(catalog_c, tmp_path / "c").run(
+        _manifest(DatasetSelection(shuffle=True, shuffle_seed=99))
+    )
+
+    assert [item.sample.sample_id for item in result_a.samples] == expected_11
+    assert [item.sample.sample_id for item in result_b.samples] == expected_11
+    assert [item.sample.sample_id for item in result_c.samples] == expected_99
+    assert catalog_a.yielded_row_ids == ["0", "1", "2", "3", "4"]
+
+
+async def test_shuffle_seed_falls_back_to_sampling_seed_and_zero(tmp_path: Path) -> None:
+    import random
+
+    all_ids = [f"gsm8k:{i}" for i in range(5)]
+    expected_13 = list(all_ids)
+    random.Random(13).shuffle(expected_13)  # noqa: S311 -- deterministic test fixture
+    expected_0 = list(all_ids)
+    random.Random(0).shuffle(expected_0)  # noqa: S311 -- deterministic test fixture
+
+    from_sampling = await _runner(_TrackingCatalog(_records()), tmp_path / "sampling").run(
+        _manifest(DatasetSelection(shuffle=True), sampling_seed=13)
+    )
+    assert [item.sample.sample_id for item in from_sampling.samples] == expected_13
+
+    from_default = await _runner(_TrackingCatalog(_records()), tmp_path / "default").run(
+        _manifest(DatasetSelection(shuffle=True), sampling_seed=None)
+    )
+    assert [item.sample.sample_id for item in from_default.samples] == expected_0
+
+    explicit_zero = await _runner(_TrackingCatalog(_records()), tmp_path / "zero").run(
+        _manifest(DatasetSelection(shuffle=True, shuffle_seed=0), sampling_seed=13)
+    )
+    assert [item.sample.sample_id for item in explicit_zero.samples] == expected_0
+
+
+async def test_shuffle_composes_with_filter_sample_ids_offset_and_limit(tmp_path: Path) -> None:
+    import random
+
+    math_ids = ["gsm8k:0", "gsm8k:1", "gsm8k:3", "gsm8k:4"]
+    expected_math = list(math_ids)
+    random.Random(5).shuffle(expected_math)  # noqa: S311 -- deterministic test fixture
+
+    catalog = _TrackingCatalog(_records())
+    result = await _runner(catalog, tmp_path / "filter").run(
+        _manifest(
+            DatasetSelection(filter="tag=math", shuffle=True, shuffle_seed=5, offset=1, limit=2)
+        )
+    )
+    assert [item.sample.sample_id for item in result.samples] == expected_math[1:3]
+    assert catalog.yielded_row_ids == ["0", "1", "2", "3", "4"]
+
+    subset_ids = ["gsm8k:0", "gsm8k:2", "gsm8k:4"]
+    expected_subset = list(subset_ids)
+    random.Random(3).shuffle(expected_subset)  # noqa: S311 -- deterministic test fixture
+
+    result_ids = await _runner(_TrackingCatalog(_records()), tmp_path / "ids").run(
+        _manifest(
+            DatasetSelection(
+                sample_ids=("gsm8k:4", "gsm8k:0", "gsm8k:2"),
+                shuffle=True,
+                shuffle_seed=3,
+                offset=1,
+                limit=1,
+            )
+        )
+    )
+    assert [item.sample.sample_id for item in result_ids.samples] == expected_subset[1:2]
+
+
+async def test_shuffle_seed_without_shuffle_fails_fast_before_resolve(tmp_path: Path) -> None:
+    catalog = _TrackingCatalog(_records())
+    runner = _runner(catalog, tmp_path)
+
+    with pytest.raises(ManifestValidationError, match="shuffle_seed"):
+        await runner.run(_manifest(DatasetSelection(shuffle=False, shuffle_seed=42)))
+    assert catalog.resolve_calls == 0
+
+
+async def test_shuffle_with_limit_zero_validates_filter_and_sample_ids(tmp_path: Path) -> None:
+    runner = _runner(_TrackingCatalog(_records()), tmp_path)
+
+    with pytest.raises(ManifestValidationError, match="matched zero samples"):
+        await runner.run(
+            _manifest(DatasetSelection(shuffle=True, limit=0, filter="tag=nonexistent"))
+        )
+
+    with pytest.raises(ManifestValidationError, match=r"gsm8k:999"):
+        await runner.run(
+            _manifest(DatasetSelection(shuffle=True, limit=0, sample_ids=("gsm8k:999",)))
+        )
+
+    empty = await runner.run(_manifest(DatasetSelection(shuffle=True, limit=0)))
+    assert empty.samples == ()
+
+
+async def test_changed_shuffle_or_seed_triggers_checkpoint_integrity_error(tmp_path: Path) -> None:
+    checkpoint_dir = tmp_path / "shuffle-ckpt"
+    runner = _runner(_TrackingCatalog(_records()), tmp_path)
+
+    with RunCheckpoint(checkpoint_dir) as checkpoint:
+        await runner.run(
+            _manifest(DatasetSelection(shuffle=True, shuffle_seed=7, limit=2)),
+            checkpoint=checkpoint,
+        )
+
+    with RunCheckpoint(checkpoint_dir, resume=True) as checkpoint:
+        resumed = await runner.run(
+            _manifest(DatasetSelection(shuffle=True, shuffle_seed=7, limit=2)),
+            checkpoint=checkpoint,
+        )
+    assert len(resumed.samples) == 2
+
+    with (
+        pytest.raises(DatasetIntegrityError),
+        RunCheckpoint(checkpoint_dir, resume=True) as checkpoint,
+    ):
+        await runner.run(
+            _manifest(DatasetSelection(shuffle=True, shuffle_seed=8, limit=2)),
+            checkpoint=checkpoint,
+        )
+
+    with (
+        pytest.raises(DatasetIntegrityError),
+        RunCheckpoint(checkpoint_dir, resume=True) as checkpoint,
+    ):
+        await runner.run(
+            _manifest(DatasetSelection(shuffle=False, limit=2)),
+            checkpoint=checkpoint,
+        )

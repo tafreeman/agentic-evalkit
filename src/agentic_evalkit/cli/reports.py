@@ -51,7 +51,7 @@ if TYPE_CHECKING:
 from agentic_evalkit.artifacts import ArtifactStore
 from agentic_evalkit.cli._scoring import (
     KNOWN_GRADERS,
-    assertions_grader,
+    declarative_grader,
     enforce_calibration_gating,
     evaluate_run_gates,
     validate_run_gates,
@@ -537,7 +537,7 @@ def _resolve_score_grader(
                 compatibility_rules["component_factory"] = dict(loaded.identity.as_manifest_value())
         elif selected_name in (None, document.manifest.grader):
             if document.grader_config is not None:
-                selected_name, graders[selected_name] = assertions_grader(document.grader_config)
+                selected_name, graders[selected_name] = declarative_grader(document.grader_config)
             else:
                 selected_name = document.manifest.grader
 
