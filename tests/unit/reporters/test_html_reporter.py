@@ -1033,3 +1033,115 @@ def test_html_comparison_report_cost_currency_baseline_only_badge_sorts_and_stru
     assert "renderTelemetryGrid(" in script_tail
     assert "safeStringify(calls)" not in script_tail
     assert "safeStringify(summary)" not in script_tail
+
+
+# --- Unwrapped previews, inline error banners, clean labels, and block controls ---
+
+
+def test_output_text_unwraps_common_shapes_and_collapses_line_breaks(
+    pass_error_timeout_and_provenance_run: EvalRunResult,
+) -> None:
+    from agentic_evalkit.reporters import html as html_module
+
+    base = pass_error_timeout_and_provenance_run.samples[0]
+
+    def _with_output(output: object) -> str:
+        sample = base.model_copy(
+            update={"execution": base.execution.model_copy(update={"output": output})}
+        )
+        return html_module._output_text(sample)
+
+    assert _with_output(None) == "-"
+    assert _with_output("plain line 1\nline 2\r\n\r\nline 3") == "plain line 1 line 2 line 3"
+    assert _with_output({"only_key": "unwrapped\nvalue"}) == "unwrapped value"
+    assert _with_output({"only_key": 42}) == '{"only_key": 42}'
+    assert _with_output({"text": "from text\nfield", "extra": 1}) == "from text field"
+    assert _with_output({"answer": "from answer\r\nfield", "confidence": 0.9}) == (
+        "from answer field"
+    )
+    assert _with_output({"text": 123, "answer": "fallback answer"}) == "fallback answer"
+    assert _with_output({"a": 1, "b": 2}) == '{"a": 1, "b": 2}'
+    assert _with_output(["x", "y"]) == '["x", "y"]'
+    assert _with_output(99) == "99"
+
+
+def test_html_table_previews_render_unwrapped_text_without_json_quotes(
+    tmp_path: Path, pass_error_timeout_and_provenance_run: EvalRunResult
+) -> None:
+    from agentic_evalkit.reporters import HtmlComparisonReporter
+    from agentic_evalkit.stats import compare_runs
+
+    base = pass_error_timeout_and_provenance_run
+    updated_sample = base.samples[0].model_copy(
+        update={
+            "execution": base.samples[0].execution.model_copy(
+                update={"output": {"answer": "Fixed race condition\nin session refresh."}}
+            )
+        }
+    )
+    run = base.model_copy(update={"samples": (updated_sample, *base.samples[1:])})
+
+    single_html = (
+        HtmlReporter().write(run, tmp_path / "run.html", generated_at="fixed").read_text("utf-8")
+    )
+    single_visible, _, _ = single_html.partition('<script id="embedded-run-data"')
+    assert '<td class="preview-cell">Fixed race condition in session refresh.</td>' in (
+        single_visible
+    )
+
+    right = run.model_copy(update={"run_id": "run-002"})
+    comparison = compare_runs(run, right, bootstrap_samples=200, seed=7)
+    compare_html = (
+        HtmlComparisonReporter()
+        .write(run, right, comparison, tmp_path / "diff.html", generated_at="fixed")
+        .read_text("utf-8")
+    )
+    compare_visible, _, _ = compare_html.partition('<script id="embedded-compare-data"')
+    assert '<td class="preview-cell">Fixed race condition in session refresh.</td>' in (
+        compare_visible
+    )
+
+
+def test_html_reports_include_inline_error_banners_clean_labels_and_block_controls(
+    tmp_path: Path, pass_error_timeout_and_provenance_run: EvalRunResult
+) -> None:
+    from agentic_evalkit.reporters import HtmlComparisonReporter
+    from agentic_evalkit.stats import compare_runs
+
+    run = pass_error_timeout_and_provenance_run
+    single_html = (
+        HtmlReporter().write(run, tmp_path / "run.html", generated_at="fixed").read_text("utf-8")
+    )
+
+    right = run.model_copy(update={"run_id": "run-002"})
+    comparison = compare_runs(run, right, bootstrap_samples=200, seed=7)
+    compare_html = (
+        HtmlComparisonReporter()
+        .write(run, right, comparison, tmp_path / "diff.html", generated_at="fixed")
+        .read_text("utf-8")
+    )
+
+    for content in (single_html, compare_html):
+        # No internal EvalSample class names in drawer headings
+        assert "EvalSample.input" not in content
+        assert "EvalSample.reference" not in content
+
+        # Shared codeBlock Copy & Expand/Collapse controls and offline fallback
+        assert "function copyTextToClipboard(" in content
+        assert "function fallbackCopyText(" in content
+        assert "navigator.clipboard.writeText" in content
+        assert 'document.execCommand("copy")' in content
+        assert 'el("button", "block-action-btn", "Copy")' in content
+        assert 'el("button", "block-action-btn", "Expand")' in content
+        assert 'expandBtn.setAttribute("aria-expanded", "false")' in content
+        assert 'expandBtn.setAttribute("aria-controls", pre.id)' in content
+        assert "pre.code-box.is-expanded" in content
+        assert "max-height: none;" in content
+        assert ".block-action-btn" in content
+
+        # Inline Execution Error Payload callout in Tab 1
+        assert 'codeBlock("Execution Error Payload", exec.status || "error"' in content
+
+    # Comparison drawer tab labels include tool call counts and error marker
+    assert '"Tool Calls (" + lToolCount + " vs " + rToolCount + ")"' in compare_html
+    assert 'hasAnyError ? "Error Details (!)" : "Error Details"' in compare_html

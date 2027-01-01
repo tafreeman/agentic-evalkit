@@ -384,7 +384,7 @@
       { id: "prompt", label: "Prompt & Reference" },
       { id: "tools", label: "Tool Calls (" + toolCalls.length + ")" },
       { id: "telemetry", label: "Telemetry" },
-      { id: "error", label: hasError ? "Error Details (!)" : "Error Details" }
+      { id: "error", label: hasError ? "Error Details (!)" : "Error Details", isError: hasError }
     ];
     var idPrefix = "sample-" + index;
     var panels = {};
@@ -393,6 +393,13 @@
 
     // Tab 1: Output & Evidence (two-column overview matching Stitch design)
     var outputPanel = createDrawerPanel(idPrefix, "output", true);
+    if (hasError) {
+      var errBanner = el("div", "inline-error-banner");
+      errBanner.appendChild(
+        codeBlock("Execution Error Payload", exec.status || "error", safeStringify(exec.error), true)
+      );
+      outputPanel.appendChild(errBanner);
+    }
     var grid = el("div", "two-col");
     var leftPane = el("div", "pane-stack");
     leftPane.appendChild(
@@ -458,10 +465,10 @@
     // Tab 2: Prompt & Reference (full structured input & metadata)
     var promptPanel = createDrawerPanel(idPrefix, "prompt", false);
     var promptStack = el("div", "pane-stack");
-    promptStack.appendChild(codeBlock("Structured Input (EvalSample.input)", "", safeStringify(sample.input), false));
+    promptStack.appendChild(codeBlock("Structured Input", "", safeStringify(sample.input), false));
     promptStack.appendChild(
       codeBlock(
-        "Reference Answer (EvalSample.reference)",
+        "Reference Answer",
         "",
         sample.reference !== null && sample.reference !== undefined ? sample.reference : "(none)",
         false

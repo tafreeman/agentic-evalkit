@@ -40,6 +40,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   from its column headers, and shows tool calls and telemetry as cards instead of
   raw JSON. The pass rate delta, its interval and the regression gate now read as
   percentages, and in `ci` mode the gate line says that it tests the upper bound.
+- HTML reports show a failed sample's error next to its output, mark the error tab,
+  and give each block Copy and Expand buttons. Table previews show the answer text
+  instead of its JSON.
 
 ### Changed
 

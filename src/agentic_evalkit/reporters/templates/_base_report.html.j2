@@ -398,6 +398,13 @@
     font-weight: 600;
     border-bottom-color: var(--primary);
   }
+  .drawer-tab.drawer-tab-error {
+    color: var(--fail-fg);
+  }
+  .drawer-tab.drawer-tab-error[aria-selected="true"] {
+    color: var(--fail-fg);
+    border-bottom-color: var(--fail-fg);
+  }
   .drawer-panel {
     padding: 16px;
     min-width: 0;
@@ -435,12 +442,53 @@
   .pane-stack > * {
     min-width: 0;
   }
+  .inline-error-banner {
+    margin-bottom: 16px;
+  }
+  .code-block {
+    min-width: 0;
+  }
   .block-header {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
     gap: 8px;
     margin-bottom: 6px;
+  }
+  .block-header-meta {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+  .block-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+  .block-action-btn {
+    height: 24px;
+    padding: 0 8px;
+    border-radius: 5px;
+    border: 1px solid var(--border-control);
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--font-sans);
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 1;
+    cursor: pointer;
+    transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+  }
+  .block-action-btn:hover {
+    background: var(--surface-low);
+  }
+  .block-action-btn:focus-visible {
+    outline: 2px solid var(--primary-container);
+    outline-offset: 2px;
   }
   .block-title {
     font-size: 12px;
@@ -452,6 +500,27 @@
     font-family: var(--font-mono);
     font-size: 11px;
     color: var(--text-muted);
+  }
+  .code-block.is-error {
+    border: 1px solid var(--fail-border);
+    border-radius: 6px;
+    background: #fff0ee;
+    overflow: hidden;
+  }
+  .code-block.is-error .block-header {
+    margin-bottom: 0;
+    padding: 8px 12px;
+    background: #ffe4e0;
+    border-bottom: 1px solid var(--fail-border);
+  }
+  .code-block.is-error .block-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 8px;
+    border-radius: 999px;
+    background: var(--fail-fg);
+    color: var(--on-primary);
+    font-weight: 600;
   }
   pre.code-box {
     margin: 0;
@@ -471,10 +540,18 @@
     max-height: 360px;
     overflow: auto;
   }
+  pre.code-box.is-expanded {
+    max-height: none;
+  }
   pre.code-box.is-error {
     background: #fff0ee;
     border-color: var(--fail-border);
     color: var(--fail-fg);
+  }
+  .code-block.is-error pre.code-box.is-error {
+    border: none;
+    border-radius: 0;
+    background: transparent;
   }
   .empty-state {
     padding: 16px;
@@ -650,18 +727,114 @@
     return node;
   }
 
-  function codeBlock(title, badgeText, content, isError) {
-    var wrap = el("div");
-    var header = el("div", "block-header");
-    header.appendChild(el("span", isError ? "block-title block-title-error" : "block-title", title));
-    if (badgeText) {
-      header.appendChild(el("span", "block-badge", badgeText));
+  var codeBlockSeq = 0;
+
+  function fallbackCopyText(text) {
+    return new Promise(function (resolve, reject) {
+      var prevActive = document.activeElement;
+      var ta = document.createElement("textarea");
+      ta.value = text;
+      ta.setAttribute("readonly", "");
+      ta.style.position = "fixed";
+      ta.style.top = "-9999px";
+      ta.style.left = "-9999px";
+      document.body.appendChild(ta);
+      ta.focus();
+      ta.select();
+      var ok = false;
+      try {
+        ok = document.execCommand("copy");
+      } catch (_err) {
+        ok = false;
+      }
+      document.body.removeChild(ta);
+      if (prevActive && typeof prevActive.focus === "function") {
+        prevActive.focus();
+      }
+      if (ok) {
+        resolve();
+      } else {
+        reject(new Error("Copy failed"));
+      }
+    });
+  }
+
+  function copyTextToClipboard(text) {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+      return navigator.clipboard.writeText(text).catch(function () {
+        return fallbackCopyText(text);
+      });
     }
-    wrap.appendChild(header);
-    var pre = el("pre", isError ? "code-box is-error" : "code-box", content);
+    return fallbackCopyText(text);
+  }
+
+  function codeBlock(title, badgeText, content, isError) {
+    var rawText = content !== undefined && content !== null ? String(content) : "";
+    var blockLabel = title || "Code output";
+    var wrap = el("div", isError ? "code-block is-error" : "code-block");
+    var header = el("div", "block-header");
+    var meta = el("div", "block-header-meta");
+    meta.appendChild(el("span", isError ? "block-title block-title-error" : "block-title", title));
+    if (badgeText) {
+      meta.appendChild(el("span", "block-badge", badgeText));
+    }
+    header.appendChild(meta);
+
+    var pre = el("pre", isError ? "code-box is-error" : "code-box", rawText);
+    codeBlockSeq += 1;
+    pre.id = "code-box-" + String(codeBlockSeq);
     pre.setAttribute("tabindex", "0");
     pre.setAttribute("role", "region");
-    pre.setAttribute("aria-label", title || "Code output");
+    pre.setAttribute("aria-label", blockLabel);
+
+    var actions = el("div", "block-actions");
+    var copyBtn = el("button", "block-action-btn", "Copy");
+    copyBtn.type = "button";
+    copyBtn.setAttribute("aria-label", "Copy " + blockLabel);
+    var copyTimer = null;
+    copyBtn.addEventListener("click", function (ev) {
+      ev.stopPropagation();
+      if (copyTimer !== null) {
+        window.clearTimeout(copyTimer);
+        copyTimer = null;
+      }
+      copyTextToClipboard(rawText).then(function () {
+        copyBtn.textContent = "Copied";
+        copyBtn.setAttribute("aria-label", "Copied " + blockLabel);
+        copyTimer = window.setTimeout(function () {
+          copyTimer = null;
+          copyBtn.textContent = "Copy";
+          copyBtn.setAttribute("aria-label", "Copy " + blockLabel);
+        }, 1500);
+      }).catch(function () {
+        copyBtn.textContent = "Copy failed";
+        copyBtn.setAttribute("aria-label", "Copy failed for " + blockLabel);
+        copyTimer = window.setTimeout(function () {
+          copyTimer = null;
+          copyBtn.textContent = "Copy";
+          copyBtn.setAttribute("aria-label", "Copy " + blockLabel);
+        }, 1500);
+      });
+    });
+
+    var expandBtn = el("button", "block-action-btn", "Expand");
+    expandBtn.type = "button";
+    expandBtn.setAttribute("aria-expanded", "false");
+    expandBtn.setAttribute("aria-controls", pre.id);
+    expandBtn.setAttribute("aria-label", "Expand " + blockLabel);
+    expandBtn.addEventListener("click", function (ev) {
+      ev.stopPropagation();
+      var expanded = pre.classList.toggle("is-expanded");
+      expandBtn.setAttribute("aria-expanded", String(expanded));
+      expandBtn.textContent = expanded ? "Collapse" : "Expand";
+      expandBtn.setAttribute("aria-label", (expanded ? "Collapse " : "Expand ") + blockLabel);
+    });
+
+    actions.appendChild(copyBtn);
+    actions.appendChild(expandBtn);
+    header.appendChild(actions);
+
+    wrap.appendChild(header);
     wrap.appendChild(pre);
     return wrap;
   }
@@ -810,7 +983,7 @@
     }
 
     tabs.forEach(function (t, i) {
-      var btn = el("button", "drawer-tab", t.label);
+      var btn = el("button", t.isError ? "drawer-tab drawer-tab-error" : "drawer-tab", t.label);
       btn.type = "button";
       btn.setAttribute("role", "tab");
       btn.id = idPrefix + "-tab-" + t.id;
