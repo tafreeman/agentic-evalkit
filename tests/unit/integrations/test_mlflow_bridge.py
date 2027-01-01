@@ -210,6 +210,8 @@ def test_export_logs_selection_sample_ids_and_filter(tracking_uri: str) -> None:
                         limit=2,
                         filter="tag=math",
                         sample_ids=("gsm8k:main:test:0", "gsm8k:main:test:2"),
+                        shuffle=True,
+                        shuffle_seed=42,
                     )
                 }
             )
@@ -222,6 +224,13 @@ def test_export_logs_selection_sample_ids_and_filter(tracking_uri: str) -> None:
     assert params["evalkit.selection.limit"] == "2"
     assert params["evalkit.selection.filter"] == "tag=math"
     assert params["evalkit.selection.sample_ids"] == "gsm8k:main:test:0,gsm8k:main:test:2"
+    assert params["evalkit.selection.shuffle"] == "True"
+    assert params["evalkit.selection.shuffle_seed"] == "42"
+
+    default_run_id = log_eval_run(base, tracking_uri=tracking_uri, experiment="evk")
+    default_params = _fetch(tracking_uri, default_run_id).data.params
+    assert default_params["evalkit.selection.shuffle"] == "False"
+    assert default_params["evalkit.selection.shuffle_seed"] == "None"
 
 
 def test_operational_failure_is_exported_as_its_own_outcome_not_as_a_task_failure(

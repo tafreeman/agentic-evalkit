@@ -251,15 +251,34 @@ again.
 
 ### Select samples
 
-`--sample-id` and `--filter` narrow a run to the samples you are working on,
-without a second copy of the dataset. You can also set `sample_ids`, `filter`,
-`offset` and `limit` under `selection:` in the manifest, and a flag replaces the
-manifest's value for that run.
+`--sample-id`, `--filter`, `--shuffle` / `--no-shuffle`, and `--shuffle-seed`
+control which samples a run selects, without a second copy of the dataset. You
+can also set `sample_ids`, `filter`, `shuffle`, `shuffle_seed`, `offset` and
+`limit` under `selection:` in the manifest, and a flag replaces the manifest's
+value for that run.
 
 ```bash
 agentic-evalkit run eval.yaml --sample-id gsm8k:12 --sample-id gsm8k:40 --yes
 agentic-evalkit run eval.yaml --filter "metadata.level = 'hard' and not tag = slow" --yes
+agentic-evalkit run eval.yaml --shuffle --shuffle-seed 42 --limit 25 --yes
+agentic-evalkit run eval.yaml --no-shuffle --yes
 ```
+
+```yaml
+selection:
+  shuffle: true
+  shuffle_seed: 42
+  offset: 0
+  limit: 25
+```
+
+When `shuffle` is enabled, eligible samples (after `sample_ids` and `filter`
+checks) are deterministically shuffled before `offset` and `limit` slicing. The
+shuffle seed resolves in order from `selection.shuffle_seed`, then
+`sampling.seed`, and defaults to `0`. Passing `--shuffle-seed` implies
+`--shuffle`; passing `--no-shuffle` turns off shuffling and clears any
+manifest `shuffle_seed`; combining `--no-shuffle` with `--shuffle-seed` fails
+fast with an input error.
 
 A filter tests `sample_id`, `tag` (or `tags`) and `metadata.<key>`, where nested
 keys are joined with dots.
@@ -274,9 +293,10 @@ because an unquoted one is read as that type: `metadata.year = 2024` matches the
 number and `metadata.year = '2024'` matches the text. A sample without the
 metadata key never matches `=` or `in`, and always matches `!=` and `not in`.
 
-A filter that matches nothing stops the run with an error. Both options read the
-dataset from the start, so on a large remote dataset expect more requests than a
-run that uses only `--limit`.
+A filter that matches nothing stops the run with an error. `--sample-id`,
+`--filter`, and `--shuffle` all read the dataset from the start — and
+shuffling reads the full dataset before slicing — so on a large remote dataset
+expect more requests than an unshuffled run that uses only `--limit`.
 
 `run` can build only targets of kind `callable`, `subprocess`, or `http`,
 and it recognizes only these built-in component names:

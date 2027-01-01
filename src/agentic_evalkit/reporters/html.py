@@ -17,10 +17,13 @@ element. Client-side DOM updates insert untrusted strings exclusively via
 from __future__ import annotations
 
 import json
+import re
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 from jinja2 import Environment, PackageLoader, select_autoescape
 
+from agentic_evalkit.models.runs import RunLimitKind
 from agentic_evalkit.reporters.json import (
     _atomic_write_text,
     _default_generated_at,
@@ -29,16 +32,222 @@ from agentic_evalkit.reporters.json import (
 from agentic_evalkit.stats.compare import build_sample_diffs
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
     from pathlib import Path
 
     from pydantic import JsonValue
 
-    from agentic_evalkit.models import EvalRunResult, SampleResult
+    from agentic_evalkit.models import EvalRunResult, ResolvedDataset, RunHaltReason, SampleResult
     from agentic_evalkit.stats.compare import ComparisonResult, RunDiffSummary
 
 _TEMPLATE_NAME = "report.html.j2"
 _COMPARE_TEMPLATE_NAME = "compare_report.html.j2"
 _PREVIEW_LIMIT = 400
+_LINE_BREAK_RE = re.compile(r"[\r\n]+")
+_UTC_TIMESTAMP_FORMAT = "%Y-%m-%d %H:%M:%S UTC"
+
+_PROVENANCE_FIELD_LABELS: dict[str, str] = {
+    "adapter": "Adapter",
+    "grader": "Grader",
+    "target_name": "Target name",
+    "target_fingerprint_policy": "Target fingerprint policy",
+    "target_fingerprint": "Target fingerprint",
+    "sampling.temperature": "Sampling temperature",
+    "sampling.seed": "Sampling seed",
+    "attempts": "Attempt count",
+    "environment_fingerprint": "Environment fingerprint",
+    "code_fingerprint": "Code fingerprint",
+    "dataset_id": "Dataset ID",
+    "revision": "Dataset revision",
+    "config": "Dataset config",
+    "split": "Dataset split",
+}
+
+_LIMIT_KIND_LABELS: dict[RunLimitKind, str] = {
+    RunLimitKind.COST: "cost",
+    RunLimitKind.TOKENS: "token",
+    RunLimitKind.TIME: "time",
+    RunLimitKind.ERROR_COUNT: "error count",
+    RunLimitKind.ERROR_RATE: "error rate",
+}
+
+
+def _format_dataset_split(dataset: ResolvedDataset) -> str:
+    parts = [part.strip() for part in (dataset.config, dataset.split) if part and part.strip()]
+    if not parts:
+        return "Not specified"
+    return " / ".join(parts)
+
+
+def _format_timestamp(value: datetime | str | None, *, fallback: str = "Unfinished") -> str:
+    if value is None:
+        return fallback
+    if isinstance(value, datetime):
+        utc_dt = value.astimezone(UTC) if value.tzinfo is not None else value.replace(tzinfo=UTC)
+        return utc_dt.strftime(_UTC_TIMESTAMP_FORMAT)
+    cleaned = value.strip()
+    if not cleaned:
+        return fallback
+    try:
+        parsed = datetime.fromisoformat(cleaned)
+    except ValueError:
+        return cleaned
+    utc_dt = parsed.astimezone(UTC) if parsed.tzinfo is not None else parsed.replace(tzinfo=UTC)
+    return utc_dt.strftime(_UTC_TIMESTAMP_FORMAT)
+
+
+def _format_fingerprint(value: str | None) -> str:
+    if value is None or not value.strip():
+        return "Not recorded"
+    return value
+
+
+def _format_limit_value(kind: RunLimitKind, value: int | float) -> str:
+    if kind is RunLimitKind.COST:
+        # Two decimals would show a limit under a cent as $0.00.
+        return f"${value:.2g}" if 0 < value < 0.01 else f"${value:,.2f}"
+    if kind is RunLimitKind.TOKENS:
+        count = round(value)
+        unit = "token" if count == 1 else "tokens"
+        return f"{count:,} {unit}"
+    if kind is RunLimitKind.TIME:
+        return f"{value:.1f} s"
+    if kind is RunLimitKind.ERROR_COUNT:
+        count = round(value)
+        unit = "error" if count == 1 else "errors"
+        return f"{count:,} {unit}"
+    return f"{value * 100:.1f}%"
+
+
+def _format_halt_reason(halt_reason: RunHaltReason) -> str:
+    label = _LIMIT_KIND_LABELS[halt_reason.limit_kind]
+    threshold_text = _format_limit_value(halt_reason.limit_kind, halt_reason.threshold)
+    observed_text = _format_limit_value(halt_reason.limit_kind, halt_reason.observed)
+    attempt_word = "attempt" if halt_reason.skipped_attempts == 1 else "attempts"
+    return (
+        f"The {label} limit of {threshold_text} was reached at {observed_text}, "
+        f"and {halt_reason.skipped_attempts:,} {attempt_word} did not run. "
+        "The counts below cover only the attempts that did."
+    )
+
+
+def _format_provenance_field_label(field_name: str) -> str:
+    mapped = _PROVENANCE_FIELD_LABELS.get(field_name)
+    if mapped is not None:
+        return mapped
+    return field_name.replace(".", " ").replace("_", " ").strip().capitalize()
+
+
+def _join_human_list(items: Sequence[str]) -> str:
+    if not items:
+        return ""
+    if len(items) == 1:
+        return items[0]
+    if len(items) == 2:
+        return f"{items[0]} and {items[1]}"
+    return f"{', '.join(items[:-1])}, and {items[-1]}"
+
+
+def _build_run_view_model(run: EvalRunResult, *, generated_at: str) -> dict[str, object]:
+    return {
+        "dataset_split": _format_dataset_split(run.resolved_dataset),
+        "generated_at": _format_timestamp(generated_at, fallback="Not recorded"),
+        "started_at": _format_timestamp(run.started_at),
+        "finished_at": _format_timestamp(run.finished_at, fallback="Unfinished"),
+        "environment_fingerprint": _format_fingerprint(run.manifest.environment_fingerprint),
+        "code_fingerprint": _format_fingerprint(run.manifest.code_fingerprint),
+        "halt_summary": (
+            _format_halt_reason(run.halt_reason) if run.halt_reason is not None else None
+        ),
+    }
+
+
+def _build_comparison_view_model(
+    left: EvalRunResult,
+    right: EvalRunResult,
+    comparison: ComparisonResult,
+    *,
+    generated_at: str,
+) -> dict[str, object]:
+    waived_set = frozenset(comparison.waived_provenance_fields)
+    waived_labels = tuple(
+        _format_provenance_field_label(field) for field in comparison.waived_provenance_fields
+    )
+    left_finished = _format_timestamp(left.finished_at, fallback="Unfinished")
+    right_finished = _format_timestamp(right.finished_at, fallback="Unfinished")
+    left_split = _format_dataset_split(left.resolved_dataset)
+    right_split = _format_dataset_split(right.resolved_dataset)
+    left_env = _format_fingerprint(left.manifest.environment_fingerprint)
+    right_env = _format_fingerprint(right.manifest.environment_fingerprint)
+    left_code = _format_fingerprint(left.manifest.code_fingerprint)
+    right_code = _format_fingerprint(right.manifest.code_fingerprint)
+
+    provenance_rows: list[dict[str, object]] = [
+        {
+            "key": "run_name",
+            "label": "Run name",
+            "baseline": left.manifest.run_name,
+            "candidate": right.manifest.run_name,
+            "waived": False,
+            "baseline_muted": False,
+            "candidate_muted": False,
+        },
+        {
+            "key": "started_at",
+            "label": "Started at",
+            "baseline": _format_timestamp(left.started_at),
+            "candidate": _format_timestamp(right.started_at),
+            "waived": False,
+            "baseline_muted": False,
+            "candidate_muted": False,
+        },
+        {
+            "key": "finished_at",
+            "label": "Finished at",
+            "baseline": left_finished,
+            "candidate": right_finished,
+            "waived": False,
+            "baseline_muted": left.finished_at is None,
+            "candidate_muted": right.finished_at is None,
+        },
+        {
+            "key": "dataset_split",
+            "label": "Dataset split",
+            "baseline": left_split,
+            "candidate": right_split,
+            "waived": False,
+            "baseline_muted": left_split == "Not specified",
+            "candidate_muted": right_split == "Not specified",
+        },
+        {
+            "key": "environment_fingerprint",
+            "label": _format_provenance_field_label("environment_fingerprint"),
+            "baseline": left_env,
+            "candidate": right_env,
+            "waived": "environment_fingerprint" in waived_set,
+            "baseline_muted": left_env == "Not recorded",
+            "candidate_muted": right_env == "Not recorded",
+        },
+        {
+            "key": "code_fingerprint",
+            "label": _format_provenance_field_label("code_fingerprint"),
+            "baseline": left_code,
+            "candidate": right_code,
+            "waived": "code_fingerprint" in waived_set,
+            "baseline_muted": left_code == "Not recorded",
+            "candidate_muted": right_code == "Not recorded",
+        },
+    ]
+
+    return {
+        "dataset_split": right_split,
+        "generated_at": _format_timestamp(generated_at, fallback="Not recorded"),
+        "waived_labels": waived_labels,
+        "waived_summary": _join_human_list(waived_labels),
+        "waived_count": len(waived_labels),
+        "has_waived_provenance": bool(waived_labels),
+        "provenance_rows": provenance_rows,
+    }
 
 
 def _outcome(sample: SampleResult) -> str:
@@ -78,7 +287,25 @@ def _output_text(sample: SampleResult) -> str:
     output = sample.execution.output
     if output is None:
         return "-"
-    return json.dumps(output, sort_keys=True, ensure_ascii=False)
+    if isinstance(output, str):
+        text = output
+    elif isinstance(output, dict):
+        if len(output) == 1:
+            only_value = next(iter(output.values()))
+            text = (
+                only_value
+                if isinstance(only_value, str)
+                else json.dumps(output, sort_keys=True, ensure_ascii=False)
+            )
+        elif isinstance(output.get("text"), str):
+            text = str(output["text"])
+        elif isinstance(output.get("answer"), str):
+            text = str(output["answer"])
+        else:
+            text = json.dumps(output, sort_keys=True, ensure_ascii=False)
+    else:
+        text = json.dumps(output, sort_keys=True, ensure_ascii=False)
+    return _LINE_BREAK_RE.sub(" ", text)
 
 
 def _preview_text(text: str, *, limit: int = _PREVIEW_LIMIT) -> str:
@@ -207,6 +434,7 @@ class HtmlReporter:
         template = self._environment.get_template(_TEMPLATE_NAME)
         content = template.render(
             run=run,
+            run_meta=_build_run_view_model(run, generated_at=resolved_generated_at),
             generated_at=resolved_generated_at,
             aggregates=aggregates,
             sample_rows=sample_rows,
@@ -255,6 +483,9 @@ class HtmlComparisonReporter:
             left=left,
             right=right,
             comparison=comparison,
+            compare_meta=_build_comparison_view_model(
+                left, right, comparison, generated_at=resolved_generated_at
+            ),
             diff_summary=resolved_diff,
             gate=gate,
             generated_at=resolved_generated_at,

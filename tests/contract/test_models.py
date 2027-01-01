@@ -271,6 +271,19 @@ def test_dataset_selection_with_sample_ids_round_trips() -> None:
     assert DatasetSelection.model_validate_json(selection.model_dump_json()) == selection
 
 
+def test_dataset_selection_with_shuffle_round_trips() -> None:
+    default_selection = DatasetSelection()
+    assert default_selection.shuffle is False
+    assert default_selection.shuffle_seed is None
+    assert (
+        DatasetSelection.model_validate_json(default_selection.model_dump_json())
+        == default_selection
+    )
+
+    shuffled = DatasetSelection(offset=2, limit=5, shuffle=True, shuffle_seed=42)
+    assert DatasetSelection.model_validate_json(shuffled.model_dump_json()) == shuffled
+
+
 def test_sampling_policy_round_trips() -> None:
     policy = SamplingPolicy(seed=42, temperature=0.0, attempts=1)
     assert SamplingPolicy.model_validate_json(policy.model_dump_json()) == policy

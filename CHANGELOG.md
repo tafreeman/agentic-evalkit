@@ -36,10 +36,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `run --resume --retry-errors` and `experiments resume --retry-errors` run
   again only the attempts that hit an error or a timeout, and keep every graded
   one. The old error leaves the checkpoint when its attempt is queued again.
+- `run` takes `--shuffle` and `--shuffle-seed`, and a manifest takes
+  `selection.shuffle` and `selection.shuffle_seed`, so a run with `--limit` can
+  draw the same random subset each time. Without a seed it uses `sampling.seed`,
+  then 0. Shuffling reads the whole dataset first.
 - The HTML comparison report sorts by sample, transition, score, latency or cost
   from its column headers, and shows tool calls and telemetry as cards instead of
   raw JSON. The pass rate delta, its interval and the regression gate now read as
   percentages, and in `ci` mode the gate line says that it tests the upper bound.
+- HTML reports show a failed sample's error next to its output, mark the error tab,
+  and give each block Copy and Expand buttons. Table previews show the answer text
+  instead of its JSON.
+- HTML reports write limits with their units, times in UTC, and `Not recorded` where
+  a value is missing. The comparison report has a table of both runs' provenance and
+  marks the fields you waived.
 
 ### Changed
 
@@ -52,8 +62,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   or fails if the expression is not valid. A negative `offset` or `limit` is
   also an error.
 - A checkpoint written by an earlier version cannot be resumed, because the
-  manifest it is checked against has gained `selection.sample_ids`. Finish the
-  run with the version that started it, or start again in a new folder.
+  manifest it is checked against has gained `selection.sample_ids`,
+  `selection.shuffle` and `selection.shuffle_seed`. Finish the run with the
+  version that started it, or start again in a new folder.
 
 ### Fixed
 

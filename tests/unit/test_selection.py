@@ -6,7 +6,7 @@ import pytest
 
 from agentic_evalkit.errors import ManifestValidationError
 from agentic_evalkit.models import DatasetSelection, EvalSample
-from agentic_evalkit.selection import parse_filter, planned_total_samples
+from agentic_evalkit.selection import parse_filter, planned_total_samples, resolve_shuffle_seed
 
 
 def _sample(
@@ -189,3 +189,15 @@ def test_planned_total_samples_estimates_selection_counts() -> None:
         == 5
     )
     assert planned_total_samples(DatasetSelection(sample_ids=("a", "b"), filter="tag=math")) is None
+
+
+def test_resolve_shuffle_seed_precedence() -> None:
+    assert (
+        resolve_shuffle_seed(DatasetSelection(shuffle=True, shuffle_seed=9), sampling_seed=4) == 9
+    )
+    assert (
+        resolve_shuffle_seed(DatasetSelection(shuffle=True, shuffle_seed=0), sampling_seed=4) == 0
+    )
+    assert resolve_shuffle_seed(DatasetSelection(shuffle=True), sampling_seed=4) == 4
+    assert resolve_shuffle_seed(DatasetSelection(shuffle=True), sampling_seed=0) == 0
+    assert resolve_shuffle_seed(DatasetSelection(shuffle=True), sampling_seed=None) == 0

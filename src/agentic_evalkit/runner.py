@@ -30,6 +30,7 @@ import asyncio
 import contextlib
 import hashlib
 import json
+import random
 import re
 import warnings
 from collections.abc import AsyncIterator, Callable, Mapping
@@ -80,7 +81,7 @@ from agentic_evalkit.models import (
     is_output_spill_error_record,
 )
 from agentic_evalkit.redaction import DEFAULT_REDACTION_POLICY, RedactionPolicy, redact_text
-from agentic_evalkit.selection import parse_filter, planned_total_samples
+from agentic_evalkit.selection import parse_filter, planned_total_samples, resolve_shuffle_seed
 
 if TYPE_CHECKING:
     from pydantic import JsonValue as ModelJsonValue
@@ -866,6 +867,14 @@ class EvalRunner:
             )
         if manifest.selection.filter is not None:
             parse_filter(manifest.selection.filter)
+        if manifest.selection.shuffle_seed is not None and not manifest.selection.shuffle:
+            raise ManifestValidationError(
+                message="manifest.selection.shuffle_seed requires manifest.selection.shuffle=True",
+                context={
+                    "shuffle": manifest.selection.shuffle,
+                    "shuffle_seed": manifest.selection.shuffle_seed,
+                },
+            )
 
     async def _prepare_samples(
         self, manifest: EvalRunManifest, resolved_dataset: ResolvedDataset
@@ -874,18 +883,21 @@ class EvalRunner:
 
         (Requirements 3-4.)
 
-        The order records come back from ``catalog.iter_records`` is kept
-        exactly as-is. That's what makes requirement 10 possible (the final
-        result always lists samples/attempts in the same, predictable
-        order): the order is locked in right here, before any concurrent
-        execution starts and could otherwise finish samples in a different
-        order than they started in.
+        When ``selection.shuffle`` is ``False``, the order records come back
+        from ``catalog.iter_records`` is kept exactly as-is. When
+        ``selection.shuffle`` is ``True``, all eligible samples (after
+        ``sample_ids`` and ``filter`` checks) are deterministically shuffled
+        using a local ``random.Random(effective_seed)`` instance before
+        ``offset`` and ``limit`` slicing. In both cases, the order is locked
+        in right here, before any concurrent execution starts and could
+        otherwise finish samples in a different order than they started in
+        (requirement 10).
         """
         if self._catalog is None:
             raise ManifestValidationError(message="EvalRunner.run requires a dataset catalog")
         adapter = self._adapters[manifest.adapter]
         selection = manifest.selection
-        if not selection.sample_ids and selection.filter is None:
+        if not selection.sample_ids and selection.filter is None and not selection.shuffle:
             records = [
                 record
                 async for record in self._catalog.iter_records(
@@ -913,7 +925,9 @@ class EvalRunner:
                         break
                     continue
                 filter_matched += 1
-            if skipped < selection.offset:
+            if selection.shuffle:
+                selected.append(sample)
+            elif skipped < selection.offset:
                 skipped += 1
             elif selection.limit is None or len(selected) < selection.limit:
                 selected.append(sample)
@@ -922,7 +936,8 @@ class EvalRunner:
                 if seen_requested_ids == requested_ids:
                     break
             elif (
-                selection.limit is not None
+                not selection.shuffle
+                and selection.limit is not None
                 and len(selected) >= selection.limit
                 and (selection.limit > 0 or predicate is None or filter_matched > 0)
             ):
@@ -946,6 +961,14 @@ class EvalRunner:
                 message=f"selection.filter matched zero samples: {selection.filter!r}",
                 context={"filter": selection.filter},
             )
+        if selection.shuffle:
+            effective_seed = resolve_shuffle_seed(selection, sampling_seed=manifest.sampling.seed)
+            rng = random.Random(effective_seed)  # noqa: S311 -- deterministic dataset shuffling
+            rng.shuffle(selected)
+            if selection.offset:
+                selected = selected[selection.offset :]
+            if selection.limit is not None:
+                selected = selected[: selection.limit]
         return tuple(selected)
 
     async def _execute_all(

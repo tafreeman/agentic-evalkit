@@ -124,7 +124,7 @@ from agentic_evalkit.provenance import (
 from agentic_evalkit.redaction import DEFAULT_REDACTION_POLICY, apply_redaction
 from agentic_evalkit.reporters import REPORTER_FORMATS
 from agentic_evalkit.runner import EvalRunner
-from agentic_evalkit.selection import planned_total_samples
+from agentic_evalkit.selection import planned_total_samples, resolve_shuffle_seed
 from agentic_evalkit.stats import build_report_aggregates
 from agentic_evalkit.targets.callable import CallableTarget
 from agentic_evalkit.targets.http import HttpTarget
@@ -928,6 +928,10 @@ def _preflight_summary(manifest: EvalRunManifest, target_config: object, *, ref:
         parts.append(f"sample_ids={','.join(selection.sample_ids)}")
     if selection.filter is not None:
         parts.append(f"filter={selection.filter!r}")
+    if selection.shuffle:
+        seed = resolve_shuffle_seed(selection, sampling_seed=manifest.sampling.seed)
+        parts.append("shuffle=true")
+        parts.append(f"shuffle_seed={seed}")
     if selection.offset:
         parts.append(f"offset={selection.offset}")
     parts.extend(
@@ -1082,6 +1086,13 @@ def _merge_run_limits(
     return manifest_limits.model_copy(update=updates) if updates else manifest_limits
 
 
+def _reject_no_shuffle_with_seed(shuffle_seed: int) -> None:
+    raise ManifestValidationError(
+        message="--shuffle-seed cannot be combined with --no-shuffle",
+        context={"shuffle": False, "shuffle_seed": shuffle_seed},
+    )
+
+
 @app.command()
 def run(
     manifest_path: Annotated[Path, typer.Argument(help="Path to a manifest YAML file.")],
@@ -1101,6 +1112,20 @@ def run(
     filter_expr: Annotated[
         str | None,
         typer.Option("--filter", help="Override the manifest's sample filter predicate."),
+    ] = None,
+    shuffle: Annotated[
+        bool | None,
+        typer.Option(
+            "--shuffle/--no-shuffle",
+            help="Deterministically shuffle eligible samples before applying offset and limit.",
+        ),
+    ] = None,
+    shuffle_seed: Annotated[
+        int | None,
+        typer.Option(
+            "--shuffle-seed",
+            help="Seed for deterministic sample shuffling (implies --shuffle).",
+        ),
     ] = None,
     output_dir: Annotated[
         Path | None, typer.Option("--output-dir", help="Directory for the JSON report.")
@@ -1237,6 +1262,8 @@ def run(
     manifest, adapters, graders = run_cli_command(
         lambda: components_for_document(document), debug=debug
     )
+    if shuffle is False and shuffle_seed is not None:
+        run_cli_command(lambda: _reject_no_shuffle_with_seed(shuffle_seed), debug=debug)
     selection_updates: dict[str, object] = {}
     if limit is not None:
         selection_updates["limit"] = limit
@@ -1246,6 +1273,14 @@ def run(
         selection_updates["sample_ids"] = tuple(sample_ids)
     if filter_expr is not None:
         selection_updates["filter"] = filter_expr
+    if shuffle is False:
+        selection_updates["shuffle"] = False
+        selection_updates["shuffle_seed"] = None
+    elif shuffle_seed is not None:
+        selection_updates["shuffle"] = True
+        selection_updates["shuffle_seed"] = shuffle_seed
+    elif shuffle is True:
+        selection_updates["shuffle"] = True
     if selection_updates:
         manifest = manifest.model_copy(
             update={"selection": manifest.selection.model_copy(update=selection_updates)}
