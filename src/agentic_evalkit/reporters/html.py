@@ -102,7 +102,8 @@ def _format_fingerprint(value: str | None) -> str:
 
 def _format_limit_value(kind: RunLimitKind, value: int | float) -> str:
     if kind is RunLimitKind.COST:
-        return f"${value:,.2f}"
+        # Two decimals would show a limit under a cent as $0.00.
+        return f"${value:.2g}" if 0 < value < 0.01 else f"${value:,.2f}"
     if kind is RunLimitKind.TOKENS:
         count = round(value)
         unit = "token" if count == 1 else "tokens"

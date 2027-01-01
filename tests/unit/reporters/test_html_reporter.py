@@ -915,6 +915,16 @@ def test_html_formats_all_five_run_limit_kinds_and_attempt_grammar(
         ),
         (
             RunHaltReason(
+                limit_kind=RunLimitKind.COST,
+                threshold=0.002,
+                observed=0.0021,
+                skipped_attempts=3,
+            ),
+            "The cost limit of $0.002 was reached at $0.0021, and 3 attempts did not run.",
+            ("$0.00 ",),
+        ),
+        (
+            RunHaltReason(
                 limit_kind=RunLimitKind.TOKENS,
                 threshold=1,
                 observed=912,
