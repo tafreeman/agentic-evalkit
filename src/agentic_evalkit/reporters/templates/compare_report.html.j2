@@ -80,6 +80,11 @@
   .trans-unchanged { background: var(--muted-bg); color: var(--muted-fg); }
   .trans-left_only, .trans-right_only { background: var(--partial-bg); color: var(--partial-fg); }
   .preview-cell { max-width: 360px; }
+  .preview-badge {
+    margin-right: 6px;
+    text-transform: none;
+    vertical-align: middle;
+  }
   .pane-heading {
     display: flex;
     align-items: center;
@@ -183,17 +188,21 @@
     </details>
 
     {% if gate %}
+    {% set gate_metric_label = "Upper 95% bound of the pass rate delta" if gate.mode == "ci" else "Pass rate delta" %}
+    {% set gate_mode_label = "bootstrap CI mode" if gate.mode == "ci" else ("point estimate mode" if gate.mode == "point" else gate.mode ~ " mode") %}
     <p class="notice-banner" style="{% if gate.passed %}background: var(--pass-bg); border-color: var(--pass-border); color: var(--pass-fg);{% else %}background: var(--fail-bg); border-color: var(--fail-border); color: var(--fail-fg);{% endif %}">
       <strong>Regression Gate {{ "PASS" if gate.passed else "FAIL" }}:</strong>
-      mode={{ gate.mode }}, observed={{ "%.4f"|format(gate.observed) }}, threshold&gt;={{ "%.4f"|format(gate.threshold) }} (max_regression={{ "%.4f"|format(gate.max_regression) }}).
+      {{ gate_metric_label }} <span class="mono tabular-nums">{{ "%+.2f%%"|format(gate.observed * 100) }}</span>
+      {{ "meets" if gate.passed else "falls below" }} threshold <span class="mono tabular-nums">&gt;= {{ "%+.2f%%"|format(gate.threshold * 100) }}</span>
+      (max regression {{ "%.2f%%"|format(gate.max_regression * 100) }}, {{ gate_mode_label }}).
     </p>
     {% endif %}
 
     <div class="cards-grid">
       <div class="stat-card">
         <div class="stat-label">Pass Rate Delta</div>
-        <div class="stat-value {% if comparison.estimate < 0 %}delta-neg{% elif comparison.estimate > 0 %}delta-pos{% else %}delta-zero{% endif %}">{{ "%+.4f"|format(comparison.estimate) }}</div>
-        <div class="stat-sub">95% CI [{{ "%.4f"|format(comparison.lower_percentile) }}, {{ "%.4f"|format(comparison.upper_percentile) }}]</div>
+        <div class="stat-value {% if comparison.estimate < 0 %}delta-neg{% elif comparison.estimate > 0 %}delta-pos{% else %}delta-zero{% endif %}">{{ "%+.2f%%"|format(comparison.estimate * 100) }}</div>
+        <div class="stat-sub">95% CI [{{ "%+.2f%%"|format(comparison.lower_percentile * 100) }}, {{ "%+.2f%%"|format(comparison.upper_percentile * 100) }}]</div>
       </div>
       <div class="stat-card">
         <div class="stat-label">Paired Observations</div>
@@ -241,12 +250,17 @@
         <input id="diff-search" class="search-input" type="search" placeholder="Search sample ID, prompt, output, or error..." aria-label="Search comparison entries">
       </div>
       <select id="diff-sort" class="sort-select" aria-label="Sort comparison entries">
-        <option value="default">Sort: Sample ID asc</option>
+        <option value="default">Sort: Original order</option>
+        <option value="sample_id:asc">Sort: Sample ID asc</option>
+        <option value="sample_id:desc">Sort: Sample ID desc</option>
         <option value="transition:asc">Sort: Regressions first</option>
+        <option value="transition:desc">Sort: Unchanged first</option>
         <option value="score_delta:asc">Sort: Score delta asc</option>
         <option value="score_delta:desc">Sort: Score delta desc</option>
         <option value="latency_delta:desc">Sort: Latency delta desc</option>
+        <option value="latency_delta:asc">Sort: Latency delta asc</option>
         <option value="cost_delta:desc">Sort: Cost delta desc</option>
+        <option value="cost_delta:asc">Sort: Cost delta asc</option>
       </select>
       <span id="visible-count" class="visible-count" role="status" aria-live="polite" aria-atomic="true">Showing {{ diff_rows|length }} of {{ diff_rows|length }} entries</span>
     </div>
@@ -258,13 +272,13 @@
         <caption class="sr-only">Comparison of samples between {{ left.run_id }} and {{ right.run_id }}</caption>
         <thead>
           <tr>
-            <th scope="col">Sample</th>
-            <th scope="col">Transition</th>
+            <th scope="col" class="sortable" data-sort-col="sample_id" aria-sort="none"><button type="button" class="sort-button">Sample<span class="sort-indicator" aria-hidden="true"></span></button></th>
+            <th scope="col" class="sortable" data-sort-col="transition" aria-sort="none"><button type="button" class="sort-button">Transition<span class="sort-indicator" aria-hidden="true"></span></button></th>
             <th scope="col">Baseline &rarr; Candidate</th>
-            <th scope="col" class="num">Score &Delta;</th>
-            <th scope="col" class="num">Latency &Delta;</th>
-            <th scope="col" class="num">Cost &Delta;</th>
-            <th scope="col">Candidate Output Preview</th>
+            <th scope="col" class="sortable num" data-sort-col="score_delta" aria-sort="none"><button type="button" class="sort-button">Score &Delta;<span class="sort-indicator" aria-hidden="true"></span></button></th>
+            <th scope="col" class="sortable num" data-sort-col="latency_delta" aria-sort="none"><button type="button" class="sort-button">Latency &Delta;<span class="sort-indicator" aria-hidden="true"></span></button></th>
+            <th scope="col" class="sortable num" data-sort-col="cost_delta" aria-sort="none"><button type="button" class="sort-button">Cost &Delta;<span class="sort-indicator" aria-hidden="true"></span></button></th>
+            <th scope="col">Output Preview</th>
           </tr>
         </thead>
         <tbody id="diff-tbody">
@@ -300,9 +314,9 @@
               {{ "{:+,.0f} ms".format(row.latency_delta_ms) if row.latency_delta_ms is not none else "-" }}
             </td>
             <td class="num mono">
-              {{ "{:+.4f}".format(row.cost_delta_usd) if row.cost_delta_usd is not none else "-" }}
+              {% if row.cost_delta_usd is not none %}{{ "-" if row.cost_delta_usd < 0 else "+" }}${{ "%.4f"|format(row.cost_delta_usd|abs) }}{% else %}-{% endif %}
             </td>
-            <td class="preview-cell">{{ row.right_output_preview if row.right_index >= 0 else row.left_output_preview }}</td>
+            <td class="preview-cell">{% if row.right_index >= 0 %}{{ row.right_output_preview }}{% else %}<span class="pill trans-left_only preview-badge">Baseline only</span> {{ row.left_output_preview }}{% endif %}</td>
           </tr>
           {% endfor %}
         </tbody>
@@ -386,12 +400,18 @@
     var frame = createDrawerFrame(rowIdx, 7);
     var shell = frame.shell;
 
+    var lToolCount = lEntry && lEntry.execution && Array.isArray(lEntry.execution.tool_calls) ? lEntry.execution.tool_calls.length : 0;
+    var rToolCount = rEntry && rEntry.execution && Array.isArray(rEntry.execution.tool_calls) ? rEntry.execution.tool_calls.length : 0;
+    var hasLeftError = Boolean(lEntry && lEntry.execution && lEntry.execution.error !== null && lEntry.execution.error !== undefined);
+    var hasRightError = Boolean(rEntry && rEntry.execution && rEntry.execution.error !== null && rEntry.execution.error !== undefined);
+    var hasAnyError = hasLeftError || hasRightError;
+
     var tabs = [
       { id: "side", label: "Side-by-Side Output & Evidence" },
       { id: "prompt", label: "Prompt & Reference" },
-      { id: "tools", label: "Tool Calls" },
+      { id: "tools", label: "Tool Calls (" + lToolCount + " vs " + rToolCount + ")" },
       { id: "telemetry", label: "Telemetry" },
-      { id: "error", label: "Error Details" }
+      { id: "error", label: hasAnyError ? "Error Details (!)" : "Error Details", isError: hasAnyError }
     ];
     var idPrefix = "diff-" + rowIdx;
     var panels = {};
@@ -403,6 +423,9 @@
     function renderOutputEvidence(pane, entry) {
       var exec = entry.execution || {};
       var grade = entry.grade || null;
+      if (exec.error !== null && exec.error !== undefined) {
+        pane.appendChild(codeBlock("Execution Error Payload", exec.status || "error", safeStringify(exec.error), true));
+      }
       pane.appendChild(codeBlock("Output", exec.status || "", formatOutputText(exec.output), false));
       var scoreText = grade && grade.score !== null && grade.score !== undefined ? "score " + Number(grade.score).toFixed(2) : "ungraded";
       var isFail = grade && (grade.status === "fail" || grade.status === "error");
@@ -419,7 +442,7 @@
     var refEntry = rEntry || lEntry;
     var promptStack = el("div", "pane-stack");
     if (refEntry && refEntry.sample) {
-      promptStack.appendChild(codeBlock("Prompt (EvalSample.input)", "", safeStringify(refEntry.sample.input), false));
+      promptStack.appendChild(codeBlock("Prompt", "", safeStringify(refEntry.sample.input), false));
       promptStack.appendChild(codeBlock("Reference Answer", "", refEntry.sample.reference !== null && refEntry.sample.reference !== undefined ? refEntry.sample.reference : "(none)", false));
     } else {
       promptStack.appendChild(el("div", "empty-state", "Prompt unavailable."));
@@ -433,11 +456,7 @@
     var toolsGrid = el("div", "two-col");
     function renderTools(pane, entry) {
       var calls = entry.execution && Array.isArray(entry.execution.tool_calls) ? entry.execution.tool_calls : [];
-      if (calls.length === 0) {
-        pane.appendChild(el("div", "empty-state", "No tool calls recorded."));
-      } else {
-        pane.appendChild(codeBlock("Tool Calls (" + calls.length + ")", "", safeStringify(calls), false));
-      }
+      renderToolCallCards(pane, calls, "No tool calls recorded.");
     }
     toolsGrid.appendChild(sidePane("Baseline", leftRunId, lEntry, renderTools));
     toolsGrid.appendChild(sidePane("Candidate", rightRunId, rEntry, renderTools));
@@ -449,17 +468,7 @@
     var telPanel = createDrawerPanel(idPrefix, "telemetry", false);
     var telGrid = el("div", "two-col");
     function renderTel(pane, entry) {
-      var exec = entry.execution || {};
-      var summary = {
-        status: exec.status,
-        attempt: exec.attempt,
-        latency_ms: exec.latency_ms,
-        input_tokens: exec.input_tokens,
-        output_tokens: exec.output_tokens,
-        cost_usd: exec.cost_usd,
-        model_name: exec.model_name
-      };
-      pane.appendChild(codeBlock("Telemetry", "", safeStringify(summary), false));
+      renderTelemetryGrid(pane, entry.execution || {});
     }
     telGrid.appendChild(sidePane("Baseline", leftRunId, lEntry, renderTel));
     telGrid.appendChild(sidePane("Candidate", rightRunId, rEntry, renderTel));
@@ -491,15 +500,23 @@
     if (spec === "default") {
       return Number(a.getAttribute("data-row-index")) - Number(b.getAttribute("data-row-index"));
     }
-    if (spec === "transition:asc") {
-      var ar = transitionRank[a.getAttribute("data-transition")] !== undefined ? transitionRank[a.getAttribute("data-transition")] : 9;
-      var br = transitionRank[b.getAttribute("data-transition")] !== undefined ? transitionRank[b.getAttribute("data-transition")] : 9;
-      if (ar !== br) { return ar - br; }
+    var parts = spec.split(":");
+    var col = parts[0];
+    var dir = parts[1] === "desc" ? -1 : 1;
+    if (col === "sample_id") {
+      var av = (a.getAttribute("data-sample-id") || "").toLowerCase();
+      var bv = (b.getAttribute("data-sample-id") || "").toLowerCase();
+      if (av < bv) { return -1 * dir; }
+      if (av > bv) { return 1 * dir; }
       return Number(a.getAttribute("data-row-index")) - Number(b.getAttribute("data-row-index"));
     }
-    var parts = spec.split(":");
-    var attr = "data-" + parts[0].replace("_", "-");
-    var dir = parts[1] === "desc" ? -1 : 1;
+    if (col === "transition") {
+      var ar = transitionRank[a.getAttribute("data-transition")] !== undefined ? transitionRank[a.getAttribute("data-transition")] : 9;
+      var br = transitionRank[b.getAttribute("data-transition")] !== undefined ? transitionRank[b.getAttribute("data-transition")] : 9;
+      if (ar !== br) { return (ar - br) * dir; }
+      return Number(a.getAttribute("data-row-index")) - Number(b.getAttribute("data-row-index"));
+    }
+    var attr = "data-" + col.replace(/_/g, "-");
     return compareNumericAttr(a, b, attr, dir, "data-row-index");
   }
 

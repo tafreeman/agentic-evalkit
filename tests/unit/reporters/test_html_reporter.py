@@ -5,10 +5,14 @@ files or the network (design doc §11.3, plan Task 13).
 
 import re
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from agentic_evalkit.models import EvalRunResult, RunHaltReason, RunLimitKind
 from agentic_evalkit.reporters import HtmlReporter
 from agentic_evalkit.stats import build_report_aggregates, wilson_interval
+
+if TYPE_CHECKING:
+    from pydantic import JsonValue
 
 _URL_PATTERN = re.compile(r"""(?:src|href)\s*=\s*["']https?://""", re.IGNORECASE)
 
@@ -356,6 +360,14 @@ def test_html_templates_extend_shared_base_template() -> None:
     assert "{% block extra_styles %}" in base_source
     assert "{% block report_script %}" in base_source
     assert "function wireReportTable(" in base_source
+    assert ".kv-grid {" in base_source
+    assert ".kv-card {" in base_source
+    assert ".tool-call-card {" in base_source
+    assert ".tool-call-head {" in base_source
+    assert "function kvCard(" in base_source
+    assert "function fmtNum(" in base_source
+    assert "function renderToolCallCards(" in base_source
+    assert "function renderTelemetryGrid(" in base_source
 
     for name in ("report.html.j2", "compare_report.html.j2"):
         source, _, _ = env.loader.get_source(env, name)
@@ -364,6 +376,10 @@ def test_html_templates_extend_shared_base_template() -> None:
         assert "function formatOutputText(" not in source
         assert "function codeBlock(" not in source
         assert "function parseNumeric(" not in source
+        assert "function kvCard(" not in source
+        assert "function fmtNum(" not in source
+        assert ".kv-grid {" not in source
+        assert ".tool-call-card {" not in source
 
 
 def test_html_report_includes_aria_tabs_and_focusable_scroll_regions(
@@ -638,9 +654,19 @@ def test_html_comparison_report_uses_native_disclosure_buttons_and_table_semanti
     assert len(parsed.ths) == 10
     assert all(th.get("scope") == "col" for th in parsed.ths)
 
-    # Non-goal: comparison table does not add clickable column header sorting
-    assert not any("sortable" in (th.get("class") or "").split() for th in parsed.ths)
-    assert not parsed.th_buttons
+    # 5 sortable headers with aria-sort="none" and native <button type="button">
+    sortable_ths = [th for th in parsed.ths if "sortable" in (th.get("class") or "").split()]
+    assert len(sortable_ths) == 5
+    assert [th.get("data-sort-col") for th in sortable_ths] == [
+        "sample_id",
+        "transition",
+        "score_delta",
+        "latency_delta",
+        "cost_delta",
+    ]
+    assert all(th.get("aria-sort") == "none" for th in sortable_ths)
+    assert len(parsed.th_buttons) == 5
+    assert all(btn.get("type") == "button" for btn in parsed.th_buttons)
 
     # No <tr> carries role="button", tabindex, or aria-expanded
     assert parsed.trs
@@ -830,6 +856,299 @@ def test_html_reports_include_failed_completed_pill_styles_and_inline_empty_stat
         # Static <noscript> markup does not pre-render the client-only empty-state row
         body_markup = visible_body.partition("<body>")[2]
         assert "table-empty-row" not in body_markup
+
+
+def test_html_comparison_report_uses_unified_percentages_and_plain_language_gate(
+    tmp_path: Path, pass_error_timeout_and_provenance_run: EvalRunResult
+) -> None:
+    from agentic_evalkit.models import GradeStatus
+    from agentic_evalkit.reporters import HtmlComparisonReporter
+    from agentic_evalkit.stats import compare_runs
+
+    left = pass_error_timeout_and_provenance_run
+    assert left.samples[0].grade is not None
+    regressed_grade = left.samples[0].grade.model_copy(
+        update={"status": GradeStatus.FAIL, "score": 0.0}
+    )
+    right = left.model_copy(
+        update={
+            "run_id": "run-002",
+            "samples": (
+                left.samples[0].model_copy(update={"grade": regressed_grade}),
+                *left.samples[1:],
+            ),
+        }
+    )
+    comparison = compare_runs(left, right, bootstrap_samples=200, seed=7)
+
+    expected_est = f"{comparison.estimate * 100:+.2f}%"
+    expected_lo = f"{comparison.lower_percentile * 100:+.2f}%"
+    expected_hi = f"{comparison.upper_percentile * 100:+.2f}%"
+
+    ci_gate: dict[str, JsonValue] = {
+        "passed": False,
+        "mode": "ci",
+        "max_regression": 0.05,
+        "threshold": -0.05,
+        "observed": comparison.upper_percentile,
+    }
+    ci_html = (
+        HtmlComparisonReporter()
+        .write(
+            left,
+            right,
+            comparison,
+            tmp_path / "diff_ci.html",
+            gate=ci_gate,
+            generated_at="fixed",
+        )
+        .read_text(encoding="utf-8")
+    )
+    visible_ci, _, _ = ci_html.partition('<script id="embedded-compare-data"')
+
+    # Header badge and Pass Rate Delta stat card both show signed percentages
+    assert visible_ci.count(expected_est) >= 2
+    assert f"95% CI [{expected_lo}, {expected_hi}]" in visible_ci
+    assert visible_ci.count(f"95% CI [{expected_lo}, {expected_hi}]") == 2
+
+    # Plain-language Regression Gate banner with percentage units and no raw key=value syntax
+    assert "Regression Gate FAIL:" in visible_ci
+    # In ci mode the gate reads the interval's upper bound, not the estimate.
+    assert "Upper 95% bound of the pass rate delta" in visible_ci
+    assert "falls below threshold" in visible_ci
+    assert "&gt;= -5.00%" in visible_ci
+    assert "max regression 5.00%" in visible_ci
+    assert "bootstrap CI mode" in visible_ci
+    for raw_token in ("mode=", "observed=", "threshold>=", "max_regression="):
+        assert raw_token not in visible_ci
+
+    point_gate: dict[str, JsonValue] = {
+        "passed": True,
+        "mode": "point",
+        "max_regression": 0.01,
+        "threshold": -0.01,
+        "observed": 0.025,
+    }
+    point_html = (
+        HtmlComparisonReporter()
+        .write(
+            left,
+            right,
+            comparison,
+            tmp_path / "diff_point.html",
+            gate=point_gate,
+            generated_at="fixed",
+        )
+        .read_text(encoding="utf-8")
+    )
+    visible_point, _, _ = point_html.partition('<script id="embedded-compare-data"')
+    assert "Regression Gate PASS:" in visible_point
+    assert "+2.50%" in visible_point
+    assert "Upper 95% bound" not in visible_point
+    assert "meets threshold" in visible_point
+    assert "&gt;= -1.00%" in visible_point
+    assert "max regression 1.00%" in visible_point
+    assert "point estimate mode" in visible_point
+
+
+def test_html_comparison_report_cost_currency_baseline_only_badge_sorts_and_structured_drawers(
+    tmp_path: Path, pass_error_timeout_and_provenance_run: EvalRunResult
+) -> None:
+    from agentic_evalkit.reporters import HtmlComparisonReporter
+    from agentic_evalkit.stats import compare_runs
+
+    left = pass_error_timeout_and_provenance_run
+    # Sample 0: positive cost delta (+$0.0042); Sample 1: negative cost delta (-$0.0011);
+    # Sample 2: omitted from right run so it becomes left_only.
+    s0_left = left.samples[0].model_copy(
+        update={
+            "execution": left.samples[0].execution.model_copy(
+                update={"cost_usd": 0.0018, "latency_ms": 100.0}
+            )
+        }
+    )
+    s1_left = left.samples[1].model_copy(
+        update={
+            "execution": left.samples[1].execution.model_copy(
+                update={"cost_usd": 0.0030, "latency_ms": 200.0}
+            )
+        }
+    )
+    s2_left = left.samples[2].model_copy(
+        update={
+            "execution": left.samples[2].execution.model_copy(
+                update={"output": {"answer": "baseline-only preview text"}}
+            )
+        }
+    )
+    left_run = left.model_copy(update={"samples": (s0_left, s1_left, s2_left)})
+
+    s0_right = s0_left.model_copy(
+        update={
+            "execution": s0_left.execution.model_copy(
+                update={"cost_usd": 0.0060, "latency_ms": 520.0}
+            )
+        }
+    )
+    s1_right = s1_left.model_copy(
+        update={
+            "execution": s1_left.execution.model_copy(
+                update={"cost_usd": 0.0019, "latency_ms": 150.0}
+            )
+        }
+    )
+    right_run = left.model_copy(update={"run_id": "run-002", "samples": (s0_right, s1_right)})
+    comparison = compare_runs(left_run, right_run, bootstrap_samples=200, seed=7)
+
+    content = (
+        HtmlComparisonReporter()
+        .write(left_run, right_run, comparison, tmp_path / "diff.html", generated_at="fixed")
+        .read_text(encoding="utf-8")
+    )
+    visible_body, _, script_tail = content.partition('<script id="embedded-compare-data"')
+
+    # Signed currency formatting for cost delta
+    assert "+$0.0042" in visible_body
+    assert "-$0.0011" in visible_body
+
+    # Inline Baseline only badge before left_output_preview for left_only rows
+    assert '<span class="pill trans-left_only preview-badge">Baseline only</span> ' in visible_body
+    assert visible_body.count("Baseline only") == 1
+    assert "baseline-only preview text" in visible_body
+
+    # All ascending and descending sort options present in #diff-sort
+    for opt_value in (
+        "default",
+        "sample_id:asc",
+        "sample_id:desc",
+        "transition:asc",
+        "transition:desc",
+        "score_delta:asc",
+        "score_delta:desc",
+        "latency_delta:asc",
+        "latency_delta:desc",
+        "cost_delta:asc",
+        "cost_delta:desc",
+    ):
+        assert f'value="{opt_value}"' in visible_body
+
+    # Structured Tool Calls and Telemetry builders used instead of raw JSON dumps
+    assert "renderToolCallCards(" in script_tail
+    assert "renderTelemetryGrid(" in script_tail
+    assert "safeStringify(calls)" not in script_tail
+    assert "safeStringify(summary)" not in script_tail
+
+
+# --- Unwrapped previews, inline error banners, clean labels, and block controls ---
+
+
+def test_output_text_unwraps_common_shapes_and_collapses_line_breaks(
+    pass_error_timeout_and_provenance_run: EvalRunResult,
+) -> None:
+    from agentic_evalkit.reporters import html as html_module
+
+    base = pass_error_timeout_and_provenance_run.samples[0]
+
+    def _with_output(output: object) -> str:
+        sample = base.model_copy(
+            update={"execution": base.execution.model_copy(update={"output": output})}
+        )
+        return html_module._output_text(sample)
+
+    assert _with_output(None) == "-"
+    assert _with_output("plain line 1\nline 2\r\n\r\nline 3") == "plain line 1 line 2 line 3"
+    assert _with_output({"only_key": "unwrapped\nvalue"}) == "unwrapped value"
+    assert _with_output({"only_key": 42}) == '{"only_key": 42}'
+    assert _with_output({"text": "from text\nfield", "extra": 1}) == "from text field"
+    assert _with_output({"answer": "from answer\r\nfield", "confidence": 0.9}) == (
+        "from answer field"
+    )
+    assert _with_output({"text": 123, "answer": "fallback answer"}) == "fallback answer"
+    assert _with_output({"a": 1, "b": 2}) == '{"a": 1, "b": 2}'
+    assert _with_output(["x", "y"]) == '["x", "y"]'
+    assert _with_output(99) == "99"
+
+
+def test_html_table_previews_render_unwrapped_text_without_json_quotes(
+    tmp_path: Path, pass_error_timeout_and_provenance_run: EvalRunResult
+) -> None:
+    from agentic_evalkit.reporters import HtmlComparisonReporter
+    from agentic_evalkit.stats import compare_runs
+
+    base = pass_error_timeout_and_provenance_run
+    updated_sample = base.samples[0].model_copy(
+        update={
+            "execution": base.samples[0].execution.model_copy(
+                update={"output": {"answer": "Fixed race condition\nin session refresh."}}
+            )
+        }
+    )
+    run = base.model_copy(update={"samples": (updated_sample, *base.samples[1:])})
+
+    single_html = (
+        HtmlReporter().write(run, tmp_path / "run.html", generated_at="fixed").read_text("utf-8")
+    )
+    single_visible, _, _ = single_html.partition('<script id="embedded-run-data"')
+    assert '<td class="preview-cell">Fixed race condition in session refresh.</td>' in (
+        single_visible
+    )
+
+    right = run.model_copy(update={"run_id": "run-002"})
+    comparison = compare_runs(run, right, bootstrap_samples=200, seed=7)
+    compare_html = (
+        HtmlComparisonReporter()
+        .write(run, right, comparison, tmp_path / "diff.html", generated_at="fixed")
+        .read_text("utf-8")
+    )
+    compare_visible, _, _ = compare_html.partition('<script id="embedded-compare-data"')
+    assert '<td class="preview-cell">Fixed race condition in session refresh.</td>' in (
+        compare_visible
+    )
+
+
+def test_html_reports_include_inline_error_banners_clean_labels_and_block_controls(
+    tmp_path: Path, pass_error_timeout_and_provenance_run: EvalRunResult
+) -> None:
+    from agentic_evalkit.reporters import HtmlComparisonReporter
+    from agentic_evalkit.stats import compare_runs
+
+    run = pass_error_timeout_and_provenance_run
+    single_html = (
+        HtmlReporter().write(run, tmp_path / "run.html", generated_at="fixed").read_text("utf-8")
+    )
+
+    right = run.model_copy(update={"run_id": "run-002"})
+    comparison = compare_runs(run, right, bootstrap_samples=200, seed=7)
+    compare_html = (
+        HtmlComparisonReporter()
+        .write(run, right, comparison, tmp_path / "diff.html", generated_at="fixed")
+        .read_text("utf-8")
+    )
+
+    for content in (single_html, compare_html):
+        # No internal EvalSample class names in drawer headings
+        assert "EvalSample.input" not in content
+        assert "EvalSample.reference" not in content
+
+        # Shared codeBlock Copy & Expand/Collapse controls and offline fallback
+        assert "function copyTextToClipboard(" in content
+        assert "function fallbackCopyText(" in content
+        assert "navigator.clipboard.writeText" in content
+        assert 'document.execCommand("copy")' in content
+        assert 'el("button", "block-action-btn", "Copy")' in content
+        assert 'el("button", "block-action-btn", "Expand")' in content
+        assert 'expandBtn.setAttribute("aria-expanded", "false")' in content
+        assert 'expandBtn.setAttribute("aria-controls", pre.id)' in content
+        assert "pre.code-box.is-expanded" in content
+        assert "max-height: none;" in content
+        assert ".block-action-btn" in content
+
+        # Inline Execution Error Payload callout in Tab 1
+        assert 'codeBlock("Execution Error Payload", exec.status || "error"' in content
+
+    # Comparison drawer tab labels include tool call counts and error marker
+    assert '"Tool Calls (" + lToolCount + " vs " + rToolCount + ")"' in compare_html
+    assert 'hasAnyError ? "Error Details (!)" : "Error Details"' in compare_html
 
 
 # --- Shared presentation formatters and comparison provenance ---------------
