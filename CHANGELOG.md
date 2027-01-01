@@ -43,6 +43,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - HTML reports show a failed sample's error next to its output, mark the error tab,
   and give each block Copy and Expand buttons. Table previews show the answer text
   instead of its JSON.
+- HTML reports write limits with their units, times in UTC, and `Not recorded` where
+  a value is missing. The comparison report has a table of both runs' provenance and
+  marks the fields you waived.
 
 ### Changed
 

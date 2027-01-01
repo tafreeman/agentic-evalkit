@@ -125,6 +125,8 @@
     <div class="meta-strip">
       <span class="meta-item"><span class="meta-label">Dataset:</span> <span class="meta-value">{{ right.resolved_dataset.dataset_id }} @ {{ right.resolved_dataset.revision }}</span></span>
       <span class="meta-sep">|</span>
+      <span class="meta-item"><span class="meta-label">Split:</span> <span class="meta-value">{{ compare_meta.dataset_split }}</span></span>
+      <span class="meta-sep">|</span>
       <span class="meta-item"><span class="meta-label">Adapter:</span> <span class="meta-value">{{ right.manifest.adapter }}</span></span>
       <span class="meta-sep">|</span>
       <span class="meta-item"><span class="meta-label">Grader:</span> <span class="meta-value">{{ right.manifest.grader }}</span></span>
@@ -133,14 +135,57 @@
       <span class="meta-sep">|</span>
       <span class="meta-item"><span class="meta-label">Bootstrap seed:</span> <span class="meta-value">{{ comparison.seed }}</span></span>
       <span class="meta-sep">|</span>
-      <span class="meta-item"><span class="meta-label">Generated:</span> <span class="meta-value">{{ generated_at }}</span></span>
+      <span class="meta-item"><span class="meta-label">Generated:</span> <span class="meta-value">{{ compare_meta.generated_at }}</span></span>
     </div>
 
-    {% if comparison.waived_provenance_fields %}
-    <p class="notice-banner">
-      <strong>Cross-environment comparison:</strong> waived provenance fields: {{ comparison.waived_provenance_fields | join(", ") }}.
-    </p>
+    {% if compare_meta.has_waived_provenance %}
+    <div class="provenance-warning-banner" role="status">
+      <svg class="provenance-warning-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+        <path d="M10 3L18 17H2L10 3Z" stroke-linejoin="round"></path>
+        <line x1="10" y1="8.5" x2="10" y2="12"></line>
+        <circle cx="10" cy="14.5" r="0.6" fill="currentColor"></circle>
+      </svg>
+      <span><strong>Cross-environment comparison:</strong> Waived provenance checks for {{ compare_meta.waived_summary }}.</span>
+    </div>
     {% endif %}
+
+    <details class="meta-extra provenance-panel"{% if compare_meta.has_waived_provenance %} open{% endif %}>
+      <summary>
+        <span class="provenance-summary-left">
+          <span class="provenance-chevron" aria-hidden="true">&#9656;</span>
+          <span>Run provenance comparison{% if compare_meta.has_waived_provenance %} ({{ compare_meta.waived_count }} waived){% endif %}</span>
+        </span>
+        <span class="provenance-summary-meta">{{ compare_meta.provenance_rows|length }} fields</span>
+      </summary>
+      <div class="provenance-table-wrap">
+        <table class="provenance-table" id="provenance-table">
+          <caption class="sr-only">Run provenance comparison between {{ left.run_id }} and {{ right.run_id }}</caption>
+          <thead>
+            <tr>
+              <th scope="col">Field</th>
+              <th scope="col">Baseline ({{ left.run_id }})</th>
+              <th scope="col">Candidate ({{ right.run_id }})</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for prow in compare_meta.provenance_rows %}
+            <tr class="provenance-row{% if prow.waived %} is-waived{% endif %}">
+              <td class="provenance-field-cell">
+                <span class="provenance-field-wrap">
+                  <span>{{ prow.label }}</span>
+                  {% if prow.waived %}
+                  <span class="waived-badge">Waived</span>
+                  {% endif %}
+                </span>
+              </td>
+              <td class="provenance-value tabular-nums{% if prow.baseline_muted %} is-muted{% endif %}">{{ prow.baseline }}</td>
+              <td class="provenance-value tabular-nums{% if prow.candidate_muted %} is-muted{% endif %}">{{ prow.candidate }}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </details>
 
     {% if gate %}
     {% set gate_metric_label = "Upper 95% bound of the pass rate delta" if gate.mode == "ci" else "Pass rate delta" %}
