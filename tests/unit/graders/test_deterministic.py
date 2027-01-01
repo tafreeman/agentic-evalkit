@@ -360,3 +360,34 @@ async def test_empty_reference_abstains_instead_of_always_passing(
 def test_config_rejects_a_substring_that_matches_everything(assertion: dict[str, Any]) -> None:
     with pytest.raises(ValidationError):
         AssertionsGraderConfig.model_validate({"assertions": [assertion]})
+
+
+@pytest.mark.asyncio
+async def test_is_json_grader_accepts_json_null_without_coercing_to_unavailable() -> None:
+    grader = IsJsonGrader(name="is-json-null")
+
+    null_literal = await grader.grade(_sample(), _execution({"answer": None}))
+    assert null_literal.status is GradeStatus.PASS
+    assert null_literal.score == 1.0
+    assert null_literal.evidence == {"valid": True, "parsed_type": "NoneType"}
+
+    null_string = await grader.grade(_sample(), _execution({"answer": "null"}))
+    assert null_string.status is GradeStatus.PASS
+    assert null_string.score == 1.0
+    assert null_string.evidence == {"valid": True, "parsed_type": "NoneType"}
+
+
+@pytest.mark.asyncio
+async def test_json_schema_grader_preserves_unavailable_check_precedence(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(deterministic_mod, "_load_jsonschema_validator", lambda _s: None)
+    grader = JsonSchemaGrader(name="schema-precedence", schema={"type": "object"})
+
+    incomplete = await grader.grade(_sample(), _execution(None, status=ExecutionStatus.TIMEOUT))
+    assert incomplete.status is GradeStatus.UNAVAILABLE
+    assert incomplete.evidence["reason"] == "execution did not complete"
+
+    missing_path = await grader.grade(_sample(), _execution({"other": "{}"}))
+    assert missing_path.status is GradeStatus.UNAVAILABLE
+    assert missing_path.evidence["reason"] == "jsonschema package is not installed"
