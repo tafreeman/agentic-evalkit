@@ -562,6 +562,47 @@
     border: 1px dashed var(--border);
     border-radius: 6px;
   }
+  .kv-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(220px, 100%), 1fr));
+    gap: 10px;
+  }
+  .two-col .kv-grid {
+    grid-template-columns: repeat(auto-fill, minmax(min(170px, 100%), 1fr));
+  }
+  .kv-card {
+    padding: 10px 12px;
+    background: var(--surface-subtle);
+    border: 1px solid var(--border-soft);
+    border-radius: 6px;
+  }
+  .kv-card-label {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--text-muted);
+    margin-bottom: 2px;
+  }
+  .kv-card-value {
+    font-family: var(--font-mono);
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text);
+    word-break: break-word;
+  }
+  .tool-call-card {
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    overflow: hidden;
+    margin-bottom: 10px;
+  }
+  .tool-call-head {
+    padding: 6px 12px;
+    background: var(--surface-low);
+    border-bottom: 1px solid var(--border-soft);
+    font-family: var(--font-mono);
+    font-size: 12px;
+    font-weight: 600;
+  }
   tbody tr.table-empty-row td {
     padding: 28px 16px;
     text-align: center;
@@ -796,6 +837,84 @@
     wrap.appendChild(header);
     wrap.appendChild(pre);
     return wrap;
+  }
+
+  function kvCard(label, value) {
+    var card = el("div", "kv-card");
+    card.appendChild(el("div", "kv-card-label", label));
+    card.appendChild(el("div", "kv-card-value", value));
+    return card;
+  }
+
+  function fmtNum(val, suffix, digits) {
+    if (val === null || val === undefined) {
+      return "-";
+    }
+    var num = Number(val);
+    if (isNaN(num)) {
+      return "-";
+    }
+    var formatted = digits !== undefined ? num.toFixed(digits) : num.toLocaleString();
+    return suffix ? formatted + suffix : formatted;
+  }
+
+  function computeTotalTokens(exec) {
+    if (!exec) {
+      return null;
+    }
+    if ((exec.input_tokens !== null && exec.input_tokens !== undefined) ||
+        (exec.output_tokens !== null && exec.output_tokens !== undefined)) {
+      return (exec.input_tokens || 0) + (exec.output_tokens || 0);
+    }
+    return null;
+  }
+
+  function renderToolCallCards(container, toolCalls, emptyMessage) {
+    var calls = Array.isArray(toolCalls) ? toolCalls : [];
+    if (calls.length === 0) {
+      container.appendChild(el("div", "empty-state", emptyMessage || "No tool calls recorded."));
+      return;
+    }
+    calls.forEach(function (call, idx) {
+      var card = el("div", "tool-call-card");
+      var callName = (call && (call.name || call.tool || call.function)) ? String(call.name || call.tool || call.function) : "tool_call";
+      card.appendChild(el("div", "tool-call-head", "#" + (idx + 1) + " " + callName));
+      var body = el("pre", "code-box", safeStringify(call));
+      body.setAttribute("tabindex", "0");
+      body.setAttribute("role", "region");
+      body.setAttribute("aria-label", "Tool call #" + (idx + 1) + " " + callName);
+      body.style.border = "none";
+      body.style.borderRadius = "0";
+      card.appendChild(body);
+      container.appendChild(card);
+    });
+  }
+
+  function renderTelemetryGrid(container, exec, options) {
+    var e = exec || {};
+    var opts = options || {};
+    var totalTokens = computeTotalTokens(e);
+    var telGrid = el("div", "kv-grid");
+    telGrid.appendChild(kvCard("Execution Status", e.status || "-"));
+    telGrid.appendChild(kvCard("Attempt", String(e.attempt || 1)));
+    telGrid.appendChild(kvCard("Latency (ms)", fmtNum(e.latency_ms, " ms")));
+    telGrid.appendChild(kvCard("Input Tokens", fmtNum(e.input_tokens)));
+    telGrid.appendChild(kvCard("Output Tokens", fmtNum(e.output_tokens)));
+    telGrid.appendChild(kvCard("Total Tokens", fmtNum(totalTokens)));
+    telGrid.appendChild(kvCard("Cost (USD)", e.cost_usd !== null && e.cost_usd !== undefined ? "$" + Number(e.cost_usd).toFixed(6) : "-"));
+    telGrid.appendChild(kvCard("Model Name", e.model_name || "-"));
+    if (opts.includeExtended) {
+      telGrid.appendChild(kvCard("Target Fingerprint", e.target_fingerprint || "-"));
+      telGrid.appendChild(kvCard("Started At", e.started_at || "-"));
+      telGrid.appendChild(kvCard("Finished At", e.finished_at || "-"));
+    }
+    container.appendChild(telGrid);
+    if (opts.includeExtended && e.trace_refs && e.trace_refs.length > 0) {
+      var traceWrap = el("div");
+      traceWrap.style.marginTop = "12px";
+      traceWrap.appendChild(codeBlock("Trace References", "", e.trace_refs.join("\n"), false));
+      container.appendChild(traceWrap);
+    }
   }
 
   function parseNumeric(row, attr) {

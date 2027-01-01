@@ -36,6 +36,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `run --resume --retry-errors` and `experiments resume --retry-errors` run
   again only the attempts that hit an error or a timeout, and keep every graded
   one. The old error leaves the checkpoint when its attempt is queued again.
+- The HTML comparison report sorts by sample, transition, score, latency or cost
+  from its column headers, and shows tool calls and telemetry as cards instead of
+  raw JSON. The pass rate delta, its interval and the regression gate now read as
+  percentages, and in `ci` mode the gate line says that it tests the upper bound.
+- HTML reports show a failed sample's error next to its output, mark the error tab,
+  and give each block Copy and Expand buttons. Table previews show the answer text
+  instead of its JSON.
 
 ### Changed
 
