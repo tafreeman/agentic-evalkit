@@ -636,6 +636,9 @@
     outline: 2px solid var(--primary-container);
     outline-offset: 2px;
   }
+  .block-action-btn[hidden] {
+    display: none;
+  }
   .block-title {
     font-size: 12px;
     font-weight: 600;
@@ -742,12 +745,21 @@
     margin-bottom: 10px;
   }
   .tool-call-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
     padding: 6px 12px;
     background: var(--surface-low);
     border-bottom: 1px solid var(--border-soft);
     font-family: var(--font-mono);
     font-size: 12px;
     font-weight: 600;
+  }
+  .tool-call-title {
+    min-width: 0;
+    overflow-wrap: anywhere;
   }
   tbody tr.table-empty-row td {
     padding: 28px 16px;
@@ -914,25 +926,29 @@
     return fallbackCopyText(text);
   }
 
-  function codeBlock(title, badgeText, content, isError) {
-    var rawText = content !== undefined && content !== null ? String(content) : "";
-    var blockLabel = title || "Code output";
-    var wrap = el("div", isError ? "code-block is-error" : "code-block");
-    var header = el("div", "block-header");
-    var meta = el("div", "block-header-meta");
-    meta.appendChild(el("span", isError ? "block-title block-title-error" : "block-title", title));
-    if (badgeText) {
-      meta.appendChild(el("span", "block-badge", badgeText));
+  function syncCodeBlockExpandButton(pre) {
+    if (!pre || !pre._expandBtn) {
+      return;
     }
-    header.appendChild(meta);
+    if (pre.clientHeight <= 0) {
+      return;
+    }
+    var isExpanded = pre.classList.contains("is-expanded");
+    var hasOverflow = pre.scrollHeight > pre.clientHeight + 1;
+    pre._expandBtn.hidden = !(isExpanded || hasOverflow);
+  }
 
-    var pre = el("pre", isError ? "code-box is-error" : "code-box", rawText);
-    codeBlockSeq += 1;
-    pre.id = "code-box-" + String(codeBlockSeq);
-    pre.setAttribute("tabindex", "0");
-    pre.setAttribute("role", "region");
-    pre.setAttribute("aria-label", blockLabel);
+  function syncCodeBlockExpandButtons(root) {
+    if (!root || typeof root.querySelectorAll !== "function") {
+      return;
+    }
+    var boxes = root.querySelectorAll("pre.code-box");
+    for (var i = 0; i < boxes.length; i += 1) {
+      syncCodeBlockExpandButton(boxes[i]);
+    }
+  }
 
+  function createBlockActions(pre, rawText, blockLabel) {
     var actions = el("div", "block-actions");
     var copyBtn = el("button", "block-action-btn", "Copy");
     copyBtn.type = "button";
@@ -965,6 +981,7 @@
 
     var expandBtn = el("button", "block-action-btn", "Expand");
     expandBtn.type = "button";
+    expandBtn.hidden = true;
     expandBtn.setAttribute("aria-expanded", "false");
     expandBtn.setAttribute("aria-controls", pre.id);
     expandBtn.setAttribute("aria-label", "Expand " + blockLabel);
@@ -974,11 +991,37 @@
       expandBtn.setAttribute("aria-expanded", String(expanded));
       expandBtn.textContent = expanded ? "Collapse" : "Expand";
       expandBtn.setAttribute("aria-label", (expanded ? "Collapse " : "Expand ") + blockLabel);
+      if (!expanded) {
+        syncCodeBlockExpandButton(pre);
+      }
     });
+    pre._expandBtn = expandBtn;
 
     actions.appendChild(copyBtn);
     actions.appendChild(expandBtn);
-    header.appendChild(actions);
+    return actions;
+  }
+
+  function codeBlock(title, badgeText, content, isError) {
+    var rawText = content !== undefined && content !== null ? String(content) : "";
+    var blockLabel = title || "Code output";
+    var wrap = el("div", isError ? "code-block is-error" : "code-block");
+    var header = el("div", "block-header");
+    var meta = el("div", "block-header-meta");
+    meta.appendChild(el("span", isError ? "block-title block-title-error" : "block-title", title));
+    if (badgeText) {
+      meta.appendChild(el("span", "block-badge", badgeText));
+    }
+    header.appendChild(meta);
+
+    var pre = el("pre", isError ? "code-box is-error" : "code-box", rawText);
+    codeBlockSeq += 1;
+    pre.id = "code-box-" + String(codeBlockSeq);
+    pre.setAttribute("tabindex", "0");
+    pre.setAttribute("role", "region");
+    pre.setAttribute("aria-label", blockLabel);
+
+    header.appendChild(createBlockActions(pre, rawText, blockLabel));
 
     wrap.appendChild(header);
     wrap.appendChild(pre);
@@ -1024,13 +1067,21 @@
     calls.forEach(function (call, idx) {
       var card = el("div", "tool-call-card");
       var callName = (call && (call.name || call.tool || call.function)) ? String(call.name || call.tool || call.function) : "tool_call";
-      card.appendChild(el("div", "tool-call-head", "#" + (idx + 1) + " " + callName));
-      var body = el("pre", "code-box", safeStringify(call));
+      var callTitle = "#" + (idx + 1) + " " + callName;
+      var callLabel = "Tool call " + callTitle;
+      var rawText = safeStringify(call);
+      var body = el("pre", "code-box", rawText);
+      codeBlockSeq += 1;
+      body.id = "code-box-" + String(codeBlockSeq);
       body.setAttribute("tabindex", "0");
       body.setAttribute("role", "region");
-      body.setAttribute("aria-label", "Tool call #" + (idx + 1) + " " + callName);
+      body.setAttribute("aria-label", callLabel);
       body.style.border = "none";
       body.style.borderRadius = "0";
+      var head = el("div", "tool-call-head");
+      head.appendChild(el("span", "tool-call-title", callTitle));
+      head.appendChild(createBlockActions(body, rawText, callLabel));
+      card.appendChild(head);
       card.appendChild(body);
       container.appendChild(card);
     });
@@ -1126,6 +1177,9 @@
         panels[k].classList.toggle("is-hidden", isHidden);
         panels[k].hidden = isHidden;
       });
+      if (panels[tabId]) {
+        syncCodeBlockExpandButtons(panels[tabId]);
+      }
     }
 
     tabs.forEach(function (t, i) {
@@ -1351,6 +1405,7 @@
       }
       expandedDrawers[idx] = drawer;
       row.insertAdjacentElement("afterend", drawer);
+      syncCodeBlockExpandButtons(drawer);
       row.classList.add("is-expanded");
       if (toggleBtn) {
         toggleBtn.setAttribute("aria-expanded", "true");
@@ -1399,9 +1454,13 @@
           fragment.appendChild(row);
         }
         if (expandedDrawers[idx]) {
+          var wasHidden = expandedDrawers[idx].classList.contains("is-hidden");
           expandedDrawers[idx].classList.toggle("is-hidden", !show);
           if (fragment) {
             fragment.appendChild(expandedDrawers[idx]);
+          }
+          if (show && wasHidden) {
+            syncCodeBlockExpandButtons(expandedDrawers[idx]);
           }
         }
         if (show) {
@@ -1492,6 +1551,23 @@
         updateAriaSort();
         renderTable();
       });
+    });
+
+    var resizeTimer = null;
+    var RESIZE_DEBOUNCE_MS = 120;
+    window.addEventListener("resize", function () {
+      if (resizeTimer !== null) {
+        window.clearTimeout(resizeTimer);
+      }
+      resizeTimer = window.setTimeout(function () {
+        resizeTimer = null;
+        Object.keys(expandedDrawers).forEach(function (key) {
+          var openDrawer = expandedDrawers[key];
+          if (openDrawer && !openDrawer.classList.contains("is-hidden")) {
+            syncCodeBlockExpandButtons(openDrawer);
+          }
+        });
+      }, RESIZE_DEBOUNCE_MS);
     });
   }
 
