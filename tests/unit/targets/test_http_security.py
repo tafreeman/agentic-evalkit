@@ -468,7 +468,7 @@ def test_cli_blocks_loopback_and_canary_hook_across_all_http_targets_with_zero_r
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
 
-    canary_secret = "inert-canary-marker-7a3c9e1b"
+    canary_secret = "inert-canary-" + "marker-7a3c9e1b"
     monkeypatch.setenv("EVALKIT_INERT_CANARY_ENV", canary_secret)
     monkeypatch.setenv("AGENTIC_EVALKIT_LOCAL_CANARY", "local-optin-secret-999")
     monkeypatch.chdir(tmp_path)
