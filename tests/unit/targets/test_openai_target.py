@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 
 import httpx
 import pytest
@@ -240,8 +241,58 @@ async def test_openai_retries_429_with_retry_after_and_5xx() -> None:
 
     assert result.status is ExecutionStatus.COMPLETED
     assert calls == 3
-    assert delays[0] == 1.5
+    assert delays[0] == 1.0
     assert 0.0 < delays[1] <= 1.0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("header_value", "expected_exact"),
+    [
+        ("inf", None),
+        ("nan", None),
+        ("-5", 0.0),
+        ("999999", 5.0),
+    ],
+)
+async def test_openai_bounds_and_validates_retry_after(
+    header_value: str, expected_exact: float | None
+) -> None:
+    delays: list[float] = []
+
+    async def record_sleep(seconds: float) -> None:
+        delays.append(seconds)
+
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return httpx.Response(429, headers={"Retry-After": header_value})
+        return httpx.Response(200, json={"choices": [{"message": {"content": "4"}}]})
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    target = OpenAiTarget(
+        client=client,
+        model="gpt-4o-mini",
+        max_retries=1,
+        base_delay_seconds=0.1,
+        max_delay_seconds=5.0,
+        sleep=record_sleep,
+    )
+    result = await target.execute(_sample(), attempt=1, timeout_seconds=None)
+    await client.aclose()
+
+    assert result.status is ExecutionStatus.COMPLETED
+    assert calls == 2
+    assert len(delays) == 1
+    assert math.isfinite(delays[0])
+    assert 0.0 <= delays[0] <= 5.0
+    if expected_exact is not None:
+        assert delays[0] == expected_exact
+    else:
+        assert 0.05 <= delays[0] <= 0.1
 
 
 @pytest.mark.asyncio
