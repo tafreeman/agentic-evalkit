@@ -33,7 +33,14 @@ from pathlib import Path
 from typing import Annotated, Literal
 
 import yaml
-from pydantic import Field, TypeAdapter, ValidationError, model_validator
+from pydantic import (
+    Field,
+    TypeAdapter,
+    ValidationError,
+    ValidationInfo,
+    field_validator,
+    model_validator,
+)
 from pydantic import JsonValue as ModelJsonValue
 
 from agentic_evalkit.errors import JsonValue as ErrorContextValue
@@ -45,6 +52,13 @@ from agentic_evalkit.models import (
     EvalRunManifest,
     RunLimits,
     SamplingPolicy,
+)
+from agentic_evalkit.models._http_security import (
+    DEFAULT_ANTHROPIC_BASE_URL,
+    DEFAULT_OPENAI_BASE_URL,
+    is_custom_base_url,
+    validate_credential_hook,
+    validate_outbound_url,
 )
 from agentic_evalkit.models.assertions import AssertionsGraderConfig
 from agentic_evalkit.models.base import FrozenModel
@@ -92,6 +106,10 @@ class SubprocessTargetConfig(FrozenModel):
     argv: tuple[str, ...] = Field(min_length=1)
 
 
+def _allow_private_targets(info: ValidationInfo) -> bool:
+    return bool((info.context or {}).get("allow_private_targets", False))
+
+
 class HttpTargetConfig(FrozenModel):
     """A URL to call, plus the *name* of a credential hook -- never an actual secret value.
 
@@ -106,14 +124,38 @@ class HttpTargetConfig(FrozenModel):
     url: str
     credential_hook: str | None = None
 
+    @field_validator("url")
+    @classmethod
+    def _validate_url(cls, value: str, info: ValidationInfo) -> str:
+        return validate_outbound_url(value, allow_private=_allow_private_targets(info))
+
+    @field_validator("credential_hook")
+    @classmethod
+    def _validate_credential_hook(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return validate_credential_hook(value)
+
 
 def _validate_provider_fields(
     *,
     prompt_field: str | None,
     prompt_template: str | None,
+    base_url: str | None,
+    default_base_url: str,
+    credential_hook: str | None,
+    allow_private: bool,
 ) -> None:
     if prompt_field is not None and prompt_template is not None:
         raise ValueError("choose either prompt_field or prompt_template, not both")
+    if (
+        not allow_private
+        and credential_hook is not None
+        and is_custom_base_url(base_url, default_base_url=default_base_url)
+    ):
+        raise ValueError(
+            "pairing a custom base_url with credential_hook requires --allow-private-targets"
+        )
 
 
 class OpenAiTargetConfig(FrozenModel):
@@ -136,11 +178,29 @@ class OpenAiTargetConfig(FrozenModel):
     top_p: float | None = Field(default=None, ge=0.0, le=1.0, allow_inf_nan=False)
     seed: int | None = None
 
+    @field_validator("base_url")
+    @classmethod
+    def _validate_base_url(cls, value: str | None, info: ValidationInfo) -> str | None:
+        if value is None:
+            return None
+        return validate_outbound_url(value, allow_private=_allow_private_targets(info))
+
+    @field_validator("credential_hook")
+    @classmethod
+    def _validate_credential_hook(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return validate_credential_hook(value)
+
     @model_validator(mode="after")
-    def _validate_fields(self) -> OpenAiTargetConfig:
+    def _validate_fields(self, info: ValidationInfo) -> OpenAiTargetConfig:
         _validate_provider_fields(
             prompt_field=self.prompt_field,
             prompt_template=self.prompt_template,
+            base_url=self.base_url,
+            default_base_url=DEFAULT_OPENAI_BASE_URL,
+            credential_hook=self.credential_hook,
+            allow_private=_allow_private_targets(info),
         )
         return self
 
@@ -165,11 +225,29 @@ class AnthropicTargetConfig(FrozenModel):
     top_p: float | None = Field(default=None, ge=0.0, le=1.0, allow_inf_nan=False)
     anthropic_version: str = Field(default="2023-06-01", min_length=1)
 
+    @field_validator("base_url")
+    @classmethod
+    def _validate_base_url(cls, value: str | None, info: ValidationInfo) -> str | None:
+        if value is None:
+            return None
+        return validate_outbound_url(value, allow_private=_allow_private_targets(info))
+
+    @field_validator("credential_hook")
+    @classmethod
+    def _validate_credential_hook(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return validate_credential_hook(value)
+
     @model_validator(mode="after")
-    def _validate_fields(self) -> AnthropicTargetConfig:
+    def _validate_fields(self, info: ValidationInfo) -> AnthropicTargetConfig:
         _validate_provider_fields(
             prompt_field=self.prompt_field,
             prompt_template=self.prompt_template,
+            base_url=self.base_url,
+            default_base_url=DEFAULT_ANTHROPIC_BASE_URL,
+            credential_hook=self.credential_hook,
+            allow_private=_allow_private_targets(info),
         )
         return self
 
@@ -290,7 +368,11 @@ def _field_errors(error: ValidationError, *, prefix: str = "") -> tuple[ErrorCon
     return entries
 
 
-def load_manifest(path: str | Path) -> ManifestDocument:
+def load_manifest(
+    path: str | Path,
+    *,
+    allow_private_targets: bool = False,
+) -> ManifestDocument:
     """Read a manifest YAML file from disk, validate it, and return a :class:`ManifestDocument`.
 
     Always parses with ``yaml.safe_load``, so special YAML tags like
@@ -351,7 +433,10 @@ def load_manifest(path: str | Path) -> ManifestDocument:
         )
 
     try:
-        parsed = _ManifestFile.model_validate(raw_document)
+        parsed = _ManifestFile.model_validate(
+            raw_document,
+            context={"allow_private_targets": allow_private_targets},
+        )
     except ValidationError as error:
         raise ManifestValidationError(
             message=f"manifest file {resolved_path} failed validation",
@@ -441,13 +526,16 @@ def load_manifest(path: str | Path) -> ManifestDocument:
         components = components.model_copy(
             update={"path": str((resolved_path.resolve().parent / components.path).resolve())}
         )
-    return ManifestDocument(
-        manifest=manifest,
-        target=parsed.target,
-        field_map=parsed.field_map,
-        grader_config=validated_grader_config,
-        components=components,
-        limits=parsed.limits,
+    return ManifestDocument.model_validate(
+        {
+            "manifest": manifest,
+            "target": parsed.target,
+            "field_map": parsed.field_map,
+            "grader_config": validated_grader_config,
+            "components": components,
+            "limits": parsed.limits,
+        },
+        context={"allow_private_targets": allow_private_targets},
     )
 
 

@@ -122,7 +122,12 @@ async def test_openai_url_normalization(base_url: str, expected_url: str) -> Non
         )
 
     client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-    target = OpenAiTarget(client=client, model="llama3", base_url=base_url)
+    target = OpenAiTarget(
+        client=client,
+        model="llama3",
+        base_url=base_url,
+        allow_private_targets=base_url.startswith("http://localhost"),
+    )
     result = await target.execute(_sample(), attempt=1, timeout_seconds=5.0)
     await client.aclose()
 

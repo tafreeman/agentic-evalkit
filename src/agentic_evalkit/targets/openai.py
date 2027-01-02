@@ -15,6 +15,9 @@ from typing import TYPE_CHECKING, Final
 from jinja2 import TemplateError
 
 from agentic_evalkit.models import EvalSample, ExecutionStatus, NormalizedExecutionResult
+from agentic_evalkit.models._http_security import (
+    DEFAULT_OPENAI_BASE_URL as DEFAULT_OPENAI_BASE_URL,
+)
 from agentic_evalkit.targets._http_common import (
     DEFAULT_BASE_DELAY_SECONDS,
     DEFAULT_MAX_DELAY_SECONDS,
@@ -34,7 +37,6 @@ if TYPE_CHECKING:
     import httpx
     from pydantic import JsonValue
 
-DEFAULT_OPENAI_BASE_URL: Final[str] = "https://api.openai.com"
 _MS_PER_SECOND: Final[float] = 1000.0
 
 
@@ -134,6 +136,7 @@ class OpenAiTarget:
         base_delay_seconds: float = DEFAULT_BASE_DELAY_SECONDS,
         max_delay_seconds: float = DEFAULT_MAX_DELAY_SECONDS,
         sleep: SleepFn = default_sleep,
+        allow_private_targets: bool = False,
     ) -> None:
         if prompt_field is not None and prompt_template is not None:
             raise ValueError("choose either prompt_field or prompt_template, not both")
@@ -157,6 +160,7 @@ class OpenAiTarget:
         self._base_delay_seconds = base_delay_seconds
         self._max_delay_seconds = max_delay_seconds
         self._sleep = sleep
+        self._allow_private_targets = allow_private_targets
         self._fingerprint = _fingerprint(
             name=self._name,
             endpoint_url=self._url,
@@ -231,6 +235,7 @@ class OpenAiTarget:
             max_delay_seconds=self._max_delay_seconds,
             retryable_status_codes=PROVIDER_RETRYABLE_STATUS_CODES,
             sleep=self._sleep,
+            allow_private_targets=self._allow_private_targets,
         )
         if outcome.response is None:
             return build_http_error_result(
