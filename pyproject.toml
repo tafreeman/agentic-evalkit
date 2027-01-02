@@ -33,6 +33,7 @@ dependencies = [
   "httpx>=0.28.1,<1",
   "jinja2>=3,<4",
   "jsonschema>=4.18,<5",
+  "regex>=2024.11.6",
 ]
 
 [project.urls]
@@ -106,6 +107,7 @@ dev = [
   # be, so an upstream field rename fails this suite instead of passing it and
   # failing in production. Mirrors the extra's range for the same reason.
   "claude-agent-sdk>=0.2,<1",
+  "types-regex>=2024.11.6",
 ]
 
 [tool.hatch.build.targets.wheel]
