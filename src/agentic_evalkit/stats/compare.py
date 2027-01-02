@@ -672,15 +672,22 @@ def _cluster_bootstrap_percentiles(
     """
     rng = random.Random(seed)  # noqa: S311 -- seeded so this gives the same result every run, not random
     k = len(clusters)
-    resample_means: list[float] = []
-    for _ in range(bootstrap_samples):
-        total = 0
-        count = 0
-        for _ in range(k):
-            cluster_total, cluster_count = clusters[rng.randrange(k)]
-            total += cluster_total
-            count += cluster_count
-        resample_means.append(total / count)
+    common_count = clusters[0][1]
+    if all(count == common_count for _, count in clusters):
+        cluster_totals = [total for total, _ in clusters]
+        total_attempts = k * common_count
+        resample_means = [
+            sum(rng.choices(cluster_totals, k=k)) / total_attempts for _ in range(bootstrap_samples)
+        ]
+    else:
+        resample_means = []
+        for _ in range(bootstrap_samples):
+            total = 0
+            count = 0
+            for cluster_total, cluster_count in rng.choices(clusters, k=k):
+                total += cluster_total
+                count += cluster_count
+            resample_means.append(total / count)
     resample_means.sort()
     return (
         _percentile(resample_means, _LOWER_PERCENTILE),
@@ -747,10 +754,7 @@ def _bootstrap_percentiles(
 
     rng = random.Random(seed)  # noqa: S311 -- seeded so this gives the same result every run, not random
     n = len(deltas)
-    resample_means: list[float] = []
-    for _ in range(bootstrap_samples):
-        resample = [deltas[rng.randrange(n)] for _ in range(n)]
-        resample_means.append(sum(resample) / n)
+    resample_means = [sum(rng.choices(deltas, k=n)) / n for _ in range(bootstrap_samples)]
 
     resample_means.sort()
     lower = _percentile(resample_means, _LOWER_PERCENTILE)

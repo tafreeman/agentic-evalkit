@@ -755,6 +755,55 @@ def test_single_sample_with_mixed_attempts_has_a_nonzero_interval() -> None:
     assert result.lower_percentile <= result.estimate <= result.upper_percentile
 
 
+def test_cluster_bootstrap_swap_negates_estimate_and_interval_for_equal_clusters() -> None:
+    # Swapping left and right with equal-size multi-attempt clusters must negate
+    # the point estimate and swap/negate the bootstrap percentile bounds.
+    left = tuple(
+        _sample_result(f"s{i:02d}", attempt=a, passed=((i + a) % 2 == 0))
+        for i in range(10)
+        for a in range(1, 4)
+    )
+    right = tuple(
+        _sample_result(f"s{i:02d}", attempt=a, passed=((i + a) % 3 == 0))
+        for i in range(10)
+        for a in range(1, 4)
+    )
+    left_run = _run(run_id="left", attempts=3, samples=left)
+    right_run = _run(run_id="right", attempts=3, samples=right)
+    forward = compare_runs(left_run, right_run, bootstrap_samples=500, seed=17)
+    backward = compare_runs(right_run, left_run, bootstrap_samples=500, seed=17)
+    assert forward.paired_count == backward.paired_count == 30
+    assert forward.sample_count == backward.sample_count == 10
+    assert forward.estimate == pytest.approx(-backward.estimate)
+    assert forward.lower_percentile == pytest.approx(-backward.upper_percentile)
+    assert forward.upper_percentile == pytest.approx(-backward.lower_percentile)
+
+
+def test_cluster_bootstrap_swap_negates_estimate_and_interval_for_uneven_clusters() -> None:
+    # Swapping left and right with mixed cluster sizes must also negate the
+    # pooled estimate and swap/negate the bootstrap percentile bounds.
+    attempt_counts = (1, 2, 3, 1, 4, 2, 3, 1)
+    left = tuple(
+        _sample_result(f"s{i:02d}", attempt=a, passed=((i + a) % 2 == 0))
+        for i, count in enumerate(attempt_counts)
+        for a in range(1, count + 1)
+    )
+    right = tuple(
+        _sample_result(f"s{i:02d}", attempt=a, passed=((i * 2 + a) % 3 == 0))
+        for i, count in enumerate(attempt_counts)
+        for a in range(1, count + 1)
+    )
+    left_run = _run(run_id="left", attempts=4, samples=left)
+    right_run = _run(run_id="right", attempts=4, samples=right)
+    forward = compare_runs(left_run, right_run, bootstrap_samples=500, seed=23)
+    backward = compare_runs(right_run, left_run, bootstrap_samples=500, seed=23)
+    assert forward.paired_count == backward.paired_count == sum(attempt_counts)
+    assert forward.sample_count == backward.sample_count == len(attempt_counts)
+    assert forward.estimate == pytest.approx(-backward.estimate)
+    assert forward.lower_percentile == pytest.approx(-backward.upper_percentile)
+    assert forward.upper_percentile == pytest.approx(-backward.lower_percentile)
+
+
 # --- Per-sample diff builder ------------------------------------------------
 
 
