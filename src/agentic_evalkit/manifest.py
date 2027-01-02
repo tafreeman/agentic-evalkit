@@ -290,7 +290,11 @@ def _field_errors(error: ValidationError, *, prefix: str = "") -> tuple[ErrorCon
     return entries
 
 
-def load_manifest(path: str | Path) -> ManifestDocument:
+def load_manifest(
+    path: str | Path,
+    *,
+    allow_private_judge_url: bool = False,
+) -> ManifestDocument:
     """Read a manifest YAML file from disk, validate it, and return a :class:`ManifestDocument`.
 
     Always parses with ``yaml.safe_load``, so special YAML tags like
@@ -405,8 +409,16 @@ def load_manifest(path: str | Path) -> ManifestDocument:
         config_model: type[AssertionsGraderConfig] | type[LlmJudgeGraderConfig] = (
             AssertionsGraderConfig if parsed.grader == "assertions@1" else LlmJudgeGraderConfig
         )
+        validation_context = (
+            {"allow_private_judge_url": allow_private_judge_url}
+            if parsed.grader == "llm-judge@1"
+            else None
+        )
         try:
-            validated_grader_config = config_model.model_validate(parsed.grader_config)
+            validated_grader_config = config_model.model_validate(
+                parsed.grader_config,
+                context=validation_context,
+            )
         except ValidationError as error:
             raise ManifestValidationError(
                 message=f"manifest file {resolved_path} failed validation",

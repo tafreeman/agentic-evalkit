@@ -255,3 +255,81 @@ def test_validate_cli_accepts_valid_and_rejects_invalid_llm_judge_manifest(tmp_p
     bad = _RUNNER.invoke(app, ["validate", str(invalid_path)])
     assert bad.exit_code == 2
     assert "manifest_validation_error" in bad.output
+
+
+@pytest.mark.parametrize(
+    "blocked_url",
+    [
+        "http://127.0.0.1:8080/v1",
+        "http://127.1/v1",
+        "http://2130706433/v1",
+        "http://0x7f000001/v1",
+        "http://[::1]:8080/v1",
+        "http://localhost:8080/v1",
+        "http://sub.localhost:8080/v1",
+        "http://10.0.0.1/v1",
+        "http://172.16.0.1/v1",
+        "http://192.168.1.1/v1",
+        "http://[fd00::1]/v1",
+        "http://169.254.169.254/latest/meta-data/",
+        "http://[fe80::1]/v1",
+        "http://metadata.google.internal/computeMetadata/v1/",
+        "http://[::ffff:127.0.0.1]:8080/v1",
+        "http://[::ffff:169.254.169.254]/v1",
+        "http://[::ffff:10.0.0.1]/v1",
+        "http://0.0.0.0:8080/v1",
+        "http://[::]/v1",
+        "http://224.0.0.1/v1",
+        "http://240.0.0.1/v1",
+        "http://100.64.0.1/v1",
+        "https://user:pass@api.example.com/v1",
+        "https://secret-token@api.example.com/v1",
+        "https://api.example.com:99999/v1",
+    ],
+)
+def test_llm_judge_rejects_ssrf_and_userinfo_base_urls_by_default(
+    tmp_path: Path, blocked_url: str
+) -> None:
+    yaml_text = _VALID_LLM_JUDGE_YAML.replace(
+        "base_url: https://api.example.com/v1",
+        f'base_url: "{blocked_url}"',
+    )
+    path = _write(tmp_path, yaml_text)
+    with pytest.raises(ManifestValidationError) as exc:
+        load_manifest(path)
+    errors = exc.value.context["errors"]
+    assert isinstance(errors, tuple)
+    assert any(
+        entry["path"] == "grader_config.base_url"
+        for entry in errors  # type: ignore[index]
+    )
+
+
+def test_llm_judge_allow_private_judge_url_permits_loopback_but_still_rejects_userinfo(
+    tmp_path: Path,
+) -> None:
+    loopback_path = _write(
+        tmp_path,
+        _VALID_LLM_JUDGE_YAML.replace(
+            "base_url: https://api.example.com/v1",
+            "base_url: http://127.0.0.1:8080/v1",
+        ),
+        name="loopback.yaml",
+    )
+    with pytest.raises(ManifestValidationError):
+        load_manifest(loopback_path)
+
+    loaded = load_manifest(loopback_path, allow_private_judge_url=True)
+    assert isinstance(loaded.grader_config, LlmJudgeGraderConfig)
+    assert loaded.grader_config.base_url == "http://127.0.0.1:8080/v1"
+
+    userinfo_path = _write(
+        tmp_path,
+        _VALID_LLM_JUDGE_YAML.replace(
+            "base_url: https://api.example.com/v1",
+            "base_url: http://user:pass@127.0.0.1:8080/v1",
+        ),
+        name="userinfo.yaml",
+    )
+    with pytest.raises(ManifestValidationError):
+        load_manifest(userinfo_path, allow_private_judge_url=True)

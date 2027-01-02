@@ -10,7 +10,7 @@ from __future__ import annotations
 import math
 import os
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Final
 
 from pydantic import ValidationError
 
@@ -211,18 +211,67 @@ def _load_calibration_artifact(
         ) from error
 
 
+ALLOWED_JUDGE_CREDENTIAL_HOOK_PREFIXES: Final[tuple[str, ...]] = ("EVALKIT_JUDGE_",)
+ALLOWED_JUDGE_CREDENTIAL_HOOKS: Final[frozenset[str]] = frozenset(
+    {
+        "OPENAI_API_KEY",
+        "ANTHROPIC_API_KEY",
+        "OPENROUTER_API_KEY",
+        "AZURE_OPENAI_API_KEY",
+    }
+)
+
+
+def is_allowed_judge_credential_hook(name: str) -> bool:
+    """Return True if ``name`` is an allowlisted ``llm-judge@1`` credential hook."""
+    return name in ALLOWED_JUDGE_CREDENTIAL_HOOKS or any(
+        name.startswith(prefix) and len(name) > len(prefix)
+        for prefix in ALLOWED_JUDGE_CREDENTIAL_HOOK_PREFIXES
+    )
+
+
 def build_llm_judge_client(
     config: LlmJudgeGraderConfig,
     *,
     client: httpx.AsyncClient | None = None,
+    allow_private_urls: bool = False,
+    allow_custom_credential_hook: bool = False,
 ) -> HttpLlmJudgeClient:
     """Construct an :class:`HttpLlmJudgeClient` from a manifest ``llm-judge@1`` config.
 
     Credentials are resolved only through ``credential_hook`` environment
-    variable lookup at runtime, matching :func:`_load_http_target`.
+    variable lookup at runtime, restricted by default to allowlisted judge API
+    key names (``EVALKIT_JUDGE_*`` and standard LLM provider API key variables).
     """
     headers = None
     if config.credential_hook:
+        if not allow_custom_credential_hook and not is_allowed_judge_credential_hook(
+            config.credential_hook
+        ):
+            allowed_summary = ", ".join(
+                [
+                    *(f"{prefix}*" for prefix in ALLOWED_JUDGE_CREDENTIAL_HOOK_PREFIXES),
+                    *sorted(ALLOWED_JUDGE_CREDENTIAL_HOOKS),
+                ]
+            )
+            raise ManifestValidationError(
+                message=(
+                    f"credential_hook {config.credential_hook!r} is not in the default judge "
+                    f"allowlist ({allowed_summary}); rename the variable or pass "
+                    "--allow-custom-credential-hook"
+                ),
+                context={
+                    "errors": (
+                        {
+                            "path": "grader_config.credential_hook",
+                            "message": (
+                                f"environment variable {config.credential_hook!r} is not in the "
+                                "default judge credential allowlist"
+                            ),
+                        },
+                    )
+                },
+            )
         token = os.environ.get(config.credential_hook)
         if token:
 
@@ -230,17 +279,26 @@ def build_llm_judge_client(
                 return {"Authorization": f"Bearer {token}"}
 
             headers = _headers
-    return HttpLlmJudgeClient(
-        base_url=config.base_url,
-        model=config.model,
-        rubric=config.rubric,
-        client=client,
-        headers=headers,
-        temperature=config.temperature,
-        max_tokens=config.max_tokens,
-        seed=config.seed,
-        timeout_seconds=config.timeout_seconds,
-    )
+    try:
+        return HttpLlmJudgeClient(
+            base_url=config.base_url,
+            model=config.model,
+            rubric=config.rubric,
+            client=client,
+            headers=headers,
+            temperature=config.temperature,
+            max_tokens=config.max_tokens,
+            seed=config.seed,
+            timeout_seconds=config.timeout_seconds,
+            allow_private_urls=allow_private_urls,
+        )
+    except ValueError as error:
+        raise ManifestValidationError(
+            message=f"invalid llm-judge@1 base_url: {error}",
+            context={
+                "errors": ({"path": "grader_config.base_url", "message": str(error)},),
+            },
+        ) from error
 
 
 def llm_judge_grader(
@@ -248,6 +306,8 @@ def llm_judge_grader(
     *,
     client: httpx.AsyncClient | None = None,
     allowed_roots: tuple[Path, ...] | None = None,
+    allow_private_urls: bool = False,
+    allow_custom_credential_hook: bool = False,
 ) -> tuple[str, JudgeGrader]:
     """Build a manifest's ``llm-judge@1`` grader under a config-pinned identity."""
     name = f"llm-judge@1:{digest(config.model_dump(mode='json'))}"
@@ -256,7 +316,12 @@ def llm_judge_grader(
         if config.calibration_path is not None
         else None
     )
-    judge_client = build_llm_judge_client(config, client=client)
+    judge_client = build_llm_judge_client(
+        config,
+        client=client,
+        allow_private_urls=allow_private_urls,
+        allow_custom_credential_hook=allow_custom_credential_hook,
+    )
     return name, JudgeGrader(
         judge_client,
         calibration=calibration,
@@ -268,11 +333,18 @@ def llm_judge_grader(
 
 def declarative_grader(
     config: AssertionsGraderConfig | LlmJudgeGraderConfig,
+    *,
+    allow_private_urls: bool = False,
+    allow_custom_credential_hook: bool = False,
 ) -> tuple[str, Grader]:
     """Dispatch a manifest's ``grader_config`` to its concrete grader builder."""
     if isinstance(config, AssertionsGraderConfig):
         return assertions_grader(config)
-    return llm_judge_grader(config)
+    return llm_judge_grader(
+        config,
+        allow_private_urls=allow_private_urls,
+        allow_custom_credential_hook=allow_custom_credential_hook,
+    )
 
 
 def validate_run_gates(*, min_pass_rate: float | None, max_failures: int | None) -> None:
@@ -372,6 +444,8 @@ def evaluate_run_gates(
 
 
 __all__ = [
+    "ALLOWED_JUDGE_CREDENTIAL_HOOKS",
+    "ALLOWED_JUDGE_CREDENTIAL_HOOK_PREFIXES",
     "KNOWN_GRADERS",
     "assertions_grader",
     "build_known_graders",
@@ -380,6 +454,7 @@ __all__ = [
     "enforce_calibration_gating",
     "evaluate_run_gates",
     "extract_answer",
+    "is_allowed_judge_credential_hook",
     "is_gating_grade",
     "llm_judge_grader",
     "validate_run_gates",
