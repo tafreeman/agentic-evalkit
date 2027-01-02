@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 
 import httpx
 import pytest
@@ -207,6 +208,56 @@ async def test_anthropic_retries_429_and_529_and_never_retries_4xx() -> None:
     await client_400.aclose()
     assert res_400.status is ExecutionStatus.ERROR
     assert calls_400 == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("header_value", "expected_exact"),
+    [
+        ("inf", None),
+        ("nan", None),
+        ("-5", 0.0),
+        ("999999", 5.0),
+    ],
+)
+async def test_anthropic_bounds_and_validates_retry_after(
+    header_value: str, expected_exact: float | None
+) -> None:
+    delays: list[float] = []
+
+    async def record_sleep(seconds: float) -> None:
+        delays.append(seconds)
+
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return httpx.Response(429, headers={"Retry-After": header_value})
+        return httpx.Response(200, json={"content": [{"type": "text", "text": "4"}]})
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    target = AnthropicTarget(
+        client=client,
+        model="claude-sonnet-4-5",
+        max_retries=1,
+        base_delay_seconds=0.1,
+        max_delay_seconds=5.0,
+        sleep=record_sleep,
+    )
+    result = await target.execute(_sample(), attempt=1, timeout_seconds=None)
+    await client.aclose()
+
+    assert result.status is ExecutionStatus.COMPLETED
+    assert calls == 2
+    assert len(delays) == 1
+    assert math.isfinite(delays[0])
+    assert 0.0 <= delays[0] <= 5.0
+    if expected_exact is not None:
+        assert delays[0] == expected_exact
+    else:
+        assert 0.05 <= delays[0] <= 0.1
 
 
 @pytest.mark.asyncio
