@@ -511,6 +511,8 @@ def _resolve_score_grader(
     grader_name: str | None,
     manifest_path: Path | None,
     existing_compatibility_rules: dict[str, JsonValue],
+    allow_private_judge_url: bool = False,
+    allow_custom_credential_hook: bool = False,
 ) -> tuple[str, Grader, dict[str, JsonValue] | None]:
     """Resolve a built-in or manifest component-bundle grader without importing any target."""
     if grader_name is None and manifest_path is None:
@@ -526,7 +528,10 @@ def _resolve_score_grader(
     selected_name = grader_name
 
     if manifest_path is not None:
-        document = load_manifest(manifest_path)
+        document = load_manifest(
+            manifest_path,
+            allow_private_judge_url=allow_private_judge_url,
+        )
         if document.components is not None:
             loaded = load_component_bundle(document.components)
             component_grader_name = f"component-grader@1:{loaded.identity.fingerprint}"
@@ -537,7 +542,11 @@ def _resolve_score_grader(
                 compatibility_rules["component_factory"] = dict(loaded.identity.as_manifest_value())
         elif selected_name in (None, document.manifest.grader):
             if document.grader_config is not None:
-                selected_name, graders[selected_name] = declarative_grader(document.grader_config)
+                selected_name, graders[selected_name] = declarative_grader(
+                    document.grader_config,
+                    allow_private_urls=allow_private_judge_url,
+                    allow_custom_credential_hook=allow_custom_credential_hook,
+                )
             else:
                 selected_name = document.manifest.grader
 
@@ -623,6 +632,26 @@ def score(
             help="Allow quality gates to evaluate advisory-only (hard_gate=False) grades.",
         ),
     ] = False,
+    allow_private_judge_url: Annotated[
+        bool,
+        typer.Option(
+            "--allow-private-judge-url",
+            help=(
+                "Allow llm-judge@1 manifests to target loopback or private-network "
+                "endpoints (for local model servers)."
+            ),
+        ),
+    ] = False,
+    allow_custom_credential_hook: Annotated[
+        bool,
+        typer.Option(
+            "--allow-custom-credential-hook",
+            help=(
+                "Allow llm-judge@1 manifests to read environment variables outside the "
+                "default EVALKIT_JUDGE_* / standard judge API key allowlist."
+            ),
+        ),
+    ] = False,
     debug: Annotated[bool, typer.Option("--debug", help="Show full tracebacks on error.")] = False,
 ) -> None:
     """Rescore a saved canonical run JSON file offline with a new grader and zero target calls."""
@@ -658,6 +687,8 @@ def score(
             grader_name=grader,
             manifest_path=manifest,
             existing_compatibility_rules=source_run.manifest.baseline_compatibility_rules,
+            allow_private_judge_url=allow_private_judge_url,
+            allow_custom_credential_hook=allow_custom_credential_hook,
         )
         runner = EvalRunner(artifact_store=artifact_store)
         rescored = asyncio.run(

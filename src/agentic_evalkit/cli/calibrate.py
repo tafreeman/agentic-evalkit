@@ -235,9 +235,17 @@ def _format_rate(rate: float | None) -> str:
     return "n/a (no samples)" if rate is None else f"{rate:.4f}"
 
 
-def _load_manifest_judge(manifest_path: Path) -> tuple[JudgeClient, float]:
+def _load_manifest_judge(
+    manifest_path: Path,
+    *,
+    allow_private_judge_url: bool = False,
+    allow_custom_credential_hook: bool = False,
+) -> tuple[JudgeClient, float]:
     """Resolve an ``llm-judge@1`` manifest into its live HTTP judge client and pass threshold."""
-    document = load_manifest(manifest_path)
+    document = load_manifest(
+        manifest_path,
+        allow_private_judge_url=allow_private_judge_url,
+    )
     if document.manifest.grader != "llm-judge@1" or not isinstance(
         document.grader_config, LlmJudgeGraderConfig
     ):
@@ -256,7 +264,11 @@ def _load_manifest_judge(manifest_path: Path) -> tuple[JudgeClient, float]:
             },
         )
     return (
-        build_llm_judge_client(document.grader_config),
+        build_llm_judge_client(
+            document.grader_config,
+            allow_private_urls=allow_private_judge_url,
+            allow_custom_credential_hook=allow_custom_credential_hook,
+        ),
         document.grader_config.pass_score_threshold,
     )
 
@@ -308,6 +320,26 @@ def calibrate(
             help="Maximum number of in-flight judge requests.",
         ),
     ] = DEFAULT_CALIBRATION_CONCURRENCY,
+    allow_private_judge_url: Annotated[
+        bool,
+        typer.Option(
+            "--allow-private-judge-url",
+            help=(
+                "Allow llm-judge@1 manifests to target loopback or private-network "
+                "endpoints (for local model servers)."
+            ),
+        ),
+    ] = False,
+    allow_custom_credential_hook: Annotated[
+        bool,
+        typer.Option(
+            "--allow-custom-credential-hook",
+            help=(
+                "Allow llm-judge@1 manifests to read environment variables outside the "
+                "default EVALKIT_JUDGE_* / standard judge API key allowlist."
+            ),
+        ),
+    ] = False,
     format_: Annotated[str, typer.Option("--format", help="Output format: table or json.")] = (
         "table"
     ),
@@ -331,7 +363,11 @@ def calibrate(
                 },
             )
         if manifest is not None:
-            judge_client, manifest_pass_threshold = _load_manifest_judge(manifest)
+            judge_client, manifest_pass_threshold = _load_manifest_judge(
+                manifest,
+                allow_private_judge_url=allow_private_judge_url,
+                allow_custom_credential_hook=allow_custom_credential_hook,
+            )
             effective_pass_threshold = (
                 pass_score_threshold
                 if pass_score_threshold is not None

@@ -563,3 +563,128 @@ async def test_http_judge_position_bias_reversal_prompt_and_gating() -> None:
     assert biased_grade.status is GradeStatus.PASS
     assert biased_grade.hard_gate is False
     assert "position-bias" in str(biased_grade.evidence.get("reason", ""))
+
+
+@pytest.mark.parametrize(
+    "blocked_url",
+    [
+        "http://127.0.0.1:8080/v1",
+        "http://[::1]:8080/v1",
+        "http://169.254.169.254/v1",
+        "http://[::ffff:127.0.0.1]:8080/v1",
+        "http://[::ffff:169.254.169.254]/v1",
+        "http://10.0.0.1/v1",
+        "https://user:pass@api.example.com/v1",
+    ],
+)
+def test_http_judge_rejects_unsafe_base_urls_by_default(blocked_url: str) -> None:
+    with pytest.raises(ValueError):
+        HttpLlmJudgeClient(
+            base_url=blocked_url,
+            model="gpt-4o-mini",
+            rubric=_sample_rubric(),
+        )
+
+
+def test_http_judge_allows_private_url_when_opted_in() -> None:
+    client = HttpLlmJudgeClient(
+        base_url="http://127.0.0.1:8080/v1",
+        model="gpt-4o-mini",
+        rubric=_sample_rubric(),
+        allow_private_urls=True,
+    )
+    assert client.endpoint == "http://127.0.0.1:8080/v1/chat/completions"
+
+
+async def test_http_judge_blocks_redirects_without_following() -> None:
+    seen_urls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_urls.append(str(request.url))
+        return httpx.Response(
+            302,
+            headers={"Location": "http://169.254.169.254/latest/meta-data/"},
+        )
+
+    # Even if a caller passes a client with follow_redirects=True, judge() enforces False.
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(handler),
+        follow_redirects=True,
+    ) as http_client:
+        judge = HttpLlmJudgeClient(
+            base_url="https://api.example.com/v1",
+            model="gpt-4o-mini",
+            rubric=_sample_rubric(),
+            client=http_client,
+        )
+        response = await judge.judge(_sample_request())
+
+    assert response.status is JudgeResponseStatus.ERROR
+    assert response.rationale is not None
+    assert "redirect" in response.rationale.lower()
+    assert len(seen_urls) == 1
+
+
+async def test_http_judge_dns_pinning_blocks_rebound_private_ips_and_pins_public_ip(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import socket
+
+    import httpcore
+
+    from agentic_evalkit.errors import ManifestValidationError
+    from agentic_evalkit.graders.http_judge import _SsrfGuardedNetworkBackend
+
+    # 1. Hostname resolving to loopback / metadata / IPv6-mapped IPv4 is blocked before connect.
+    class _RecordingBackend(httpcore.AsyncNetworkBackend):
+        def __init__(self) -> None:
+            self.connected: list[tuple[str, int]] = []
+
+        async def connect_tcp(
+            self,
+            host: str,
+            port: int,
+            timeout: float | None = None,  # noqa: ASYNC109
+            local_address: str | None = None,
+            socket_options: object = None,
+        ) -> httpcore.AsyncNetworkStream:
+            self.connected.append((host, port))
+            raise httpcore.ConnectError("stub connect")
+
+        async def sleep(self, seconds: float) -> None:
+            return None
+
+    inner = _RecordingBackend()
+    guarded = _SsrfGuardedNetworkBackend(inner)
+
+    for resolved_ip in ("127.0.0.1", "169.254.169.254", "::ffff:127.0.0.1", "::1"):
+        monkeypatch.setattr(
+            socket,
+            "getaddrinfo",
+            lambda _h, _p, *_a, _ip=resolved_ip, **_kw: [
+                (socket.AF_INET, socket.SOCK_STREAM, 6, "", (_ip, 443))
+            ],
+        )
+        with pytest.raises(ManifestValidationError, match="blocked"):
+            await guarded.connect_tcp("rebind.example.com", 443)
+    assert inner.connected == []
+
+    # 2. Public IP resolution pins TCP connection directly to the validated IP (not hostname).
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda _h, _p, *_a, **_kw: [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))
+        ],
+    )
+    with pytest.raises(httpcore.ConnectError, match="stub connect"):
+        await guarded.connect_tcp("api.example.com", 443)
+    assert inner.connected == [("93.184.216.34", 443)]
+
+    # 3. DNS lookup failure raises httpcore.ConnectError (normal transport error).
+    def _fail_dns(_h: str, _p: int, type: int = 0) -> list[object]:  # noqa: A002
+        raise socket.gaierror(-2, "Name or service not known")
+
+    monkeypatch.setattr(socket, "getaddrinfo", _fail_dns)
+    with pytest.raises(httpcore.ConnectError, match="failed to resolve"):
+        await guarded.connect_tcp("nonexistent.example.invalid", 443)

@@ -1052,13 +1052,20 @@ def _require_known_component(name: str, table: dict[str, object], *, kind: str) 
 
 def components_for_document(
     document: ManifestDocument,
+    *,
+    allow_private_judge_url: bool = False,
+    allow_custom_credential_hook: bool = False,
 ) -> tuple[EvalRunManifest, dict[str, BenchmarkAdapter], dict[str, Grader]]:
     """Resolve declarative or explicitly selected domain components."""
     manifest = document.manifest
     adapters = dict(_KNOWN_ADAPTERS)
     graders = dict(_KNOWN_GRADERS)
     if document.grader_config is not None:
-        grader_name, graders[grader_name] = declarative_grader(document.grader_config)
+        grader_name, graders[grader_name] = declarative_grader(
+            document.grader_config,
+            allow_private_urls=allow_private_judge_url,
+            allow_custom_credential_hook=allow_custom_credential_hook,
+        )
         manifest = manifest.model_copy(update={"grader": grader_name})
     if document.field_map is not None:
         identity = digest(document.field_map.model_dump(mode="json"))
@@ -1465,6 +1472,26 @@ def run(
             ),
         ),
     ] = False,
+    allow_private_judge_url: Annotated[
+        bool,
+        typer.Option(
+            "--allow-private-judge-url",
+            help=(
+                "Allow llm-judge@1 manifests to target loopback or private-network "
+                "endpoints (for local model servers)."
+            ),
+        ),
+    ] = False,
+    allow_custom_credential_hook: Annotated[
+        bool,
+        typer.Option(
+            "--allow-custom-credential-hook",
+            help=(
+                "Allow llm-judge@1 manifests to read environment variables outside the "
+                "default EVALKIT_JUDGE_* / standard judge API key allowlist."
+            ),
+        ),
+    ] = False,
 ) -> None:
     """Run a manifest end to end and write a canonical JSON report."""
     run_cli_command(
@@ -1481,7 +1508,11 @@ def run(
         debug=debug,
     )
     document = run_cli_command(
-        lambda: load_manifest(manifest_path, allow_private_targets=allow_private_targets),
+        lambda: load_manifest(
+            manifest_path,
+            allow_private_targets=allow_private_targets,
+            allow_private_judge_url=allow_private_judge_url,
+        ),
         debug=debug,
     )
     effective_limits = _merge_run_limits(document.limits, cli_limits)
@@ -1490,7 +1521,12 @@ def run(
     if retry_errors and not resume:
         run_cli_command(lambda: _resume_required_for_retry_errors(), debug=debug)
     manifest, adapters, graders = run_cli_command(
-        lambda: components_for_document(document), debug=debug
+        lambda: components_for_document(
+            document,
+            allow_private_judge_url=allow_private_judge_url,
+            allow_custom_credential_hook=allow_custom_credential_hook,
+        ),
+        debug=debug,
     )
     if shuffle is False and shuffle_seed is not None:
         run_cli_command(lambda: _reject_no_shuffle_with_seed(shuffle_seed), debug=debug)

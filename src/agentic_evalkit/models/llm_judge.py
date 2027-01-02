@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import math
 import re
-from urllib.parse import urlsplit
 
-from pydantic import Field, field_validator, model_validator
+from pydantic import Field, ValidationInfo, field_validator, model_validator
 
+from agentic_evalkit.models._url_safety import validate_judge_base_url
 from agentic_evalkit.models.base import FrozenModel
 from agentic_evalkit.models.rubric import Rubric
 
@@ -42,13 +42,13 @@ class LlmJudgeGraderConfig(FrozenModel):
 
     @field_validator("base_url")
     @classmethod
-    def _validate_base_url(cls, value: str) -> str:
-        if any(ch.isspace() for ch in value):
-            raise ValueError("base_url must not contain whitespace")
-        parsed = urlsplit(value)
-        if parsed.scheme.lower() not in {"http", "https"} or not parsed.netloc:
-            raise ValueError(f"base_url must be a valid http(s) URL with a host, got {value!r}")
-        return value
+    def _validate_base_url(cls, value: str, info: ValidationInfo) -> str:
+        allow_private = bool(
+            info.context.get("allow_private_judge_url", False)
+            if isinstance(info.context, dict)
+            else False
+        )
+        return validate_judge_base_url(value, allow_private=allow_private, resolve_dns=False)
 
     @field_validator("credential_hook")
     @classmethod

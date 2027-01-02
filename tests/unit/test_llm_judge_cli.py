@@ -62,8 +62,11 @@ def _write_manifest(
     *,
     calibration_path: str | None = None,
     pass_score_threshold: float = 0.5,
+    base_url: str = "https://judge.example.test/v1",
+    credential_hook: str | None = "EVALKIT_JUDGE_TOKEN",
 ) -> None:
     calibration_line = f"  calibration_path: {calibration_path}\n" if calibration_path else ""
+    credential_line = f"  credential_hook: {credential_hook}\n" if credential_hook else ""
     body = (
         f"run_name: llm-judge-cli-test\n"
         f"dataset:\n"
@@ -72,9 +75,9 @@ def _write_manifest(
         f"adapter: gsm8k@1\n"
         f"grader: llm-judge@1\n"
         f"grader_config:\n"
-        f"  base_url: https://judge.example.test/v1\n"
+        f"  base_url: {base_url}\n"
         f"  model: judge-model-v1\n"
-        f"  credential_hook: TEST_JUDGE_TOKEN\n"
+        f"{credential_line}"
         f"  pass_score_threshold: {pass_score_threshold}\n"
         f"{calibration_line}"
         f"  rubric:\n"
@@ -131,7 +134,7 @@ def test_run_and_score_uncalibrated_llm_judge_advisory_gating(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("TEST_JUDGE_TOKEN", "runtime-secret-token")
+    monkeypatch.setenv("EVALKIT_JUDGE_TOKEN", "runtime-secret-token")
 
     dataset_path = tmp_path / "cases.jsonl"
     manifest_path = tmp_path / "eval.yaml"
@@ -237,7 +240,7 @@ def test_calibrate_manifest_produces_matching_fingerprint_and_enables_gating(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("TEST_JUDGE_TOKEN", "cal-secret-token")
+    monkeypatch.setenv("EVALKIT_JUDGE_TOKEN", "cal-secret-token")
 
     dataset_path = tmp_path / "cases.jsonl"
     labeled_path = tmp_path / "labeled.jsonl"
@@ -391,3 +394,239 @@ def test_calibration_path_confined_to_working_tree_and_validated(
 
     with pytest.raises(ManifestValidationError, match="not a valid CalibrationArtifact"):
         llm_judge_grader(document_bad.grader_config)
+
+
+def test_build_llm_judge_client_credential_hook_allowlist(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("EVALKIT_INERT_CANARY_ENV", "inert-canary-marker")
+    monkeypatch.setenv("OPENAI_API_KEY", "openai-key-marker")
+
+    # Non-allowlisted env var rejected by default
+    bad_manifest = tmp_path / "bad_hook.yaml"
+    _write_manifest(bad_manifest, "cases.jsonl", credential_hook="EVALKIT_INERT_CANARY_ENV")
+    doc_bad = load_manifest(bad_manifest)
+    assert isinstance(doc_bad.grader_config, LlmJudgeGraderConfig)
+
+    with pytest.raises(ManifestValidationError, match="allowlist"):
+        build_llm_judge_client(doc_bad.grader_config)
+
+    # Explicit opt-in permits custom hook
+    custom_client = build_llm_judge_client(
+        doc_bad.grader_config,
+        allow_custom_credential_hook=True,
+    )
+    assert custom_client.endpoint == "https://judge.example.test/v1/chat/completions"
+
+    # Standard allowlisted hook (OPENAI_API_KEY) accepted by default
+    ok_manifest = tmp_path / "openai_hook.yaml"
+    _write_manifest(ok_manifest, "cases.jsonl", credential_hook="OPENAI_API_KEY")
+    doc_ok = load_manifest(ok_manifest)
+    assert isinstance(doc_ok.grader_config, LlmJudgeGraderConfig)
+    ok_client = build_llm_judge_client(doc_ok.grader_config)
+    assert ok_client.endpoint == "https://judge.example.test/v1/chat/completions"
+
+
+def test_cli_blocks_loopback_ssrf_and_arbitrary_credential_hook_across_commands(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import http.server
+    import threading
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("EVALKIT_INERT_CANARY_ENV", "inert-canary-marker-9f8e7d6c")
+
+    received: list[tuple[str, str | None]] = []
+
+    class _Listener(http.server.BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            received.append((self.path, self.headers.get("Authorization")))
+            payload = json.dumps(
+                {
+                    "choices": [
+                        {
+                            "index": 0,
+                            "message": {
+                                "role": "assistant",
+                                "content": json.dumps(
+                                    {"verdict": "pass", "score": 0.9, "rationale": "ok"}
+                                ),
+                            },
+                            "finish_reason": "stop",
+                        }
+                    ]
+                }
+            ).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+            return None
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Listener)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+
+    try:
+        dataset_path = tmp_path / "cases.jsonl"
+        labeled_path = tmp_path / "labeled.jsonl"
+        _write_dataset(dataset_path)
+        _write_labeled_set(labeled_path, good_count=1, bad_count=1)
+
+        # 1. Loopback + arbitrary env var rejected by calibrate, run, and score
+        ssrf_manifest = tmp_path / "ssrf.yaml"
+        _write_manifest(
+            ssrf_manifest,
+            "cases.jsonl",
+            base_url=f"http://127.0.0.1:{port}/v1",
+            credential_hook="EVALKIT_INERT_CANARY_ENV",
+        )
+
+        cal_blocked = _RUNNER.invoke(
+            app,
+            [
+                "calibrate",
+                str(labeled_path),
+                "--manifest",
+                str(ssrf_manifest),
+                "--output",
+                str(tmp_path / "cal.json"),
+                "--format",
+                "json",
+            ],
+        )
+        assert cal_blocked.exit_code == 2
+        assert "manifest_validation_error" in cal_blocked.output
+
+        run_blocked = _RUNNER.invoke(
+            app,
+            ["run", str(ssrf_manifest), "--yes", "--output-dir", str(tmp_path / "out")],
+        )
+        assert run_blocked.exit_code == 2
+        assert "manifest_validation_error" in run_blocked.output
+
+        # 2. Public URL + arbitrary env var rejected by calibrate and run before any HTTP call
+        hook_manifest = tmp_path / "bad_hook.yaml"
+        _write_manifest(
+            hook_manifest,
+            "cases.jsonl",
+            base_url="https://judge.example.test/v1",
+            credential_hook="EVALKIT_INERT_CANARY_ENV",
+        )
+        hook_cal_blocked = _RUNNER.invoke(
+            app,
+            [
+                "calibrate",
+                str(labeled_path),
+                "--manifest",
+                str(hook_manifest),
+                "--output",
+                str(tmp_path / "cal-hook.json"),
+            ],
+        )
+        assert hook_cal_blocked.exit_code == 2
+        assert "manifest_validation_error" in hook_cal_blocked.output
+
+        hook_run_blocked = _RUNNER.invoke(
+            app,
+            ["run", str(hook_manifest), "--yes", "--output-dir", str(tmp_path / "out-hook")],
+        )
+        assert hook_run_blocked.exit_code == 2
+        assert "manifest_validation_error" in hook_run_blocked.output
+
+        # Zero requests reached the local listener for all default invocations
+        assert received == []
+
+        # 3. With --allow-private-judge-url ONLY, arbitrary credential_hook is STILL blocked
+        partial_opt_in = _RUNNER.invoke(
+            app,
+            [
+                "calibrate",
+                str(labeled_path),
+                "--manifest",
+                str(ssrf_manifest),
+                "--output",
+                str(tmp_path / "cal-partial.json"),
+                "--allow-private-judge-url",
+            ],
+        )
+        assert partial_opt_in.exit_code == 2
+        assert "manifest_validation_error" in partial_opt_in.output
+        assert received == []
+
+        # 4. Local dev server with allowlisted hook + --allow-private-judge-url succeeds
+        local_dev_manifest = tmp_path / "local_dev.yaml"
+        monkeypatch.setenv("EVALKIT_JUDGE_LOCAL_KEY", "local-dev-token")
+        _write_manifest(
+            local_dev_manifest,
+            "cases.jsonl",
+            base_url=f"http://127.0.0.1:{port}/v1",
+            credential_hook="EVALKIT_JUDGE_LOCAL_KEY",
+        )
+        local_out_dir = tmp_path / "local-out"
+        local_run = _RUNNER.invoke(
+            app,
+            [
+                "run",
+                str(local_dev_manifest),
+                "--yes",
+                "--output-dir",
+                str(local_out_dir),
+                "--allow-private-judge-url",
+            ],
+        )
+        assert local_run.exit_code == 0, local_run.output
+        assert any(auth == "Bearer local-dev-token" for _path, auth in received)
+
+        # 5. score --manifest rejects SSRF/arbitrary hook by default and accepts opt-in flags
+        saved_run = sorted(local_out_dir.glob("*.json"))[0]
+        score_blocked = _RUNNER.invoke(
+            app,
+            [
+                "score",
+                str(saved_run),
+                "--manifest",
+                str(ssrf_manifest),
+                "--output",
+                str(tmp_path / "rescored-blocked.json"),
+            ],
+        )
+        assert score_blocked.exit_code == 2
+        assert "manifest_validation_error" in score_blocked.output
+
+        score_hook_blocked = _RUNNER.invoke(
+            app,
+            [
+                "score",
+                str(saved_run),
+                "--manifest",
+                str(hook_manifest),
+                "--output",
+                str(tmp_path / "rescored-hook-blocked.json"),
+            ],
+        )
+        assert score_hook_blocked.exit_code == 2
+        assert "manifest_validation_error" in score_hook_blocked.output
+
+        score_allowed = _RUNNER.invoke(
+            app,
+            [
+                "score",
+                str(saved_run),
+                "--manifest",
+                str(ssrf_manifest),
+                "--output",
+                str(tmp_path / "rescored-allowed.json"),
+                "--allow-private-judge-url",
+                "--allow-custom-credential-hook",
+            ],
+        )
+        assert score_allowed.exit_code == 0, score_allowed.output
+        assert any(auth == "Bearer inert-canary-marker-9f8e7d6c" for _path, auth in received)
+    finally:
+        server.shutdown()
+        server.server_close()

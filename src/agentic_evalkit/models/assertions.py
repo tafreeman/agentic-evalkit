@@ -6,12 +6,14 @@ import math
 import re
 from typing import Annotated, Literal
 
+import regex
 from pydantic import AliasChoices, Field, JsonValue, field_validator
 
 from agentic_evalkit.models.base import FrozenModel
 from agentic_evalkit.models.field_map import FieldPath
 
 __all__ = [
+    "DEFAULT_MAX_REGEX_PATTERN_LENGTH",
     "AssertionConfig",
     "AssertionsGraderConfig",
     "ContainsAllAssertion",
@@ -27,6 +29,9 @@ __all__ = [
     "StartsWithAssertion",
     "regex_flags_to_int",
 ]
+
+#: Maximum accepted regex pattern length (in characters) to bound compile/match cost.
+DEFAULT_MAX_REGEX_PATTERN_LENGTH: int = 1_024
 
 #: "" is in every string, so a check for it could never fail.
 _NonEmptyText = Annotated[str, Field(min_length=1)]
@@ -129,9 +134,14 @@ class RegexAssertion(_BaseAssertion):
     @classmethod
     def _validate_regex_pattern(cls, value: str | None) -> str | None:
         if value is not None:
+            if len(value) > DEFAULT_MAX_REGEX_PATTERN_LENGTH:
+                raise ValueError(
+                    f"regex pattern length {len(value)} exceeds maximum "
+                    f"{DEFAULT_MAX_REGEX_PATTERN_LENGTH}"
+                )
             try:
-                re.compile(value)
-            except re.error as error:
+                regex.compile(value)
+            except regex.error as error:
                 raise ValueError(f"invalid regex pattern: {error}") from error
         return value
 

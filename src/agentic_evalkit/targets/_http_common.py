@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import random
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
@@ -81,14 +82,17 @@ def redact_headers(headers: Mapping[str, str]) -> dict[str, str]:
 
 
 def parse_retry_after(response: httpx.Response) -> float | None:
-    """Parse a numeric ``Retry-After`` header in seconds, clamping negatives to 0."""
+    """Parse a finite numeric ``Retry-After`` header in seconds, clamping negatives to 0."""
     header_value = response.headers.get("Retry-After")
     if header_value is None:
         return None
     try:
-        return max(0.0, float(header_value))
+        value = float(header_value)
     except ValueError:
         return None
+    if not math.isfinite(value):
+        return None
+    return max(0.0, value)
 
 
 def _transport_error_message(exc: httpx.TransportError) -> str:
@@ -113,9 +117,9 @@ async def backoff(
     retry_after: float | None,
     sleep: SleepFn,
 ) -> None:
-    """Wait either ``Retry-After`` seconds or a capped jittered exponential delay."""
-    if retry_after is not None:
-        await sleep(retry_after)
+    """Wait either a capped ``Retry-After`` delay or a capped jittered exponential delay."""
+    if retry_after is not None and math.isfinite(retry_after):
+        await sleep(min(max(0.0, retry_after), max_delay_seconds))
         return
     exponential = base_delay_seconds * (2**retry_index)
     capped = min(exponential, max_delay_seconds)

@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
+import re
+import time
 from datetime import UTC, datetime
 from typing import Any
 
@@ -10,6 +13,7 @@ from pydantic import ValidationError
 
 from agentic_evalkit.graders import deterministic as deterministic_mod
 from agentic_evalkit.graders.deterministic import (
+    DEFAULT_MAX_REGEX_PATTERN_LENGTH,
     ContainsGrader,
     ContainsSetGrader,
     IsJsonGrader,
@@ -391,3 +395,103 @@ async def test_json_schema_grader_preserves_unavailable_check_precedence(
     missing_path = await grader.grade(_sample(), _execution({"other": "{}"}))
     assert missing_path.status is GradeStatus.UNAVAILABLE
     assert missing_path.evidence["reason"] == "jsonschema package is not installed"
+
+
+@pytest.mark.asyncio
+async def test_regex_grader_nested_quantifier_completes_quickly() -> None:
+    grader = RegexGrader(name="regex@1", timeout_seconds=0.2)
+    started = time.perf_counter()
+    result = await grader.grade(_sample("(a+)+b"), _execution({"answer": ("a" * 24) + "!"}))
+    elapsed = time.perf_counter() - started
+
+    assert elapsed < 0.5
+    assert result.status in {GradeStatus.FAIL, GradeStatus.ERROR}
+    assert result.hard_gate is False
+
+
+@pytest.mark.asyncio
+async def test_regex_grader_backtracking_timeout_fails_closed_without_blocking_loop() -> None:
+    grader = RegexGrader(name="regex@1", timeout_seconds=0.05)
+    ticks = 0
+
+    async def _ticker() -> None:
+        nonlocal ticks
+        for _ in range(5):
+            await asyncio.sleep(0.01)
+            ticks += 1
+
+    started = time.perf_counter()
+    result, _ = await asyncio.gather(
+        grader.grade(_sample("(a|aa)+b"), _execution({"answer": ("a" * 30) + "!"})),
+        _ticker(),
+    )
+    elapsed = time.perf_counter() - started
+
+    assert elapsed < 0.5
+    assert ticks == 5
+    assert result.status is GradeStatus.ERROR
+    assert result.score is None
+    assert result.hard_gate is False
+    assert "timed out" in str(result.evidence["reason"])
+    assert result.evidence["pattern"] == "(a|aa)+b"
+    assert result.evidence["timeout_seconds"] == 0.05
+
+
+@pytest.mark.asyncio
+async def test_regex_grader_and_assertion_enforce_length_caps() -> None:
+    oversized_default_pattern = "a" * (DEFAULT_MAX_REGEX_PATTERN_LENGTH + 1)
+    with pytest.raises(ValidationError, match="exceeds maximum"):
+        RegexAssertion(pattern=oversized_default_pattern)
+
+    with pytest.raises(ValueError, match="exceeds maximum"):
+        RegexGrader(name="re-static", pattern="a" * 17, max_pattern_length=16)
+
+    grader = RegexGrader(name="regex@1", max_pattern_length=16, max_input_length=16)
+
+    oversized_ref = await grader.grade(_sample("a" * 17), _execution({"answer": "a"}))
+    assert oversized_ref.status is GradeStatus.ERROR
+    assert oversized_ref.score is None
+    assert oversized_ref.hard_gate is False
+    assert "exceeds maximum" in str(oversized_ref.evidence["reason"])
+    assert oversized_ref.evidence["pattern_length"] == 17
+    assert oversized_ref.evidence["max_pattern_length"] == 16
+
+    oversized_input = await grader.grade(_sample("a+"), _execution({"answer": "a" * 17}))
+    assert oversized_input.status is GradeStatus.ERROR
+    assert oversized_input.score is None
+    assert oversized_input.hard_gate is False
+    assert "exceeds maximum" in str(oversized_input.evidence["reason"])
+    assert oversized_input.evidence["input_length"] == 17
+    assert oversized_input.evidence["max_input_length"] == 16
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"max_pattern_length": 0},
+        {"max_input_length": 0},
+        {"timeout_seconds": 0.0},
+        {"timeout_seconds": -1.0},
+        {"timeout_seconds": float("nan")},
+        {"timeout_seconds": float("inf")},
+    ],
+)
+def test_regex_grader_rejects_invalid_bound_configuration(kwargs: dict[str, Any]) -> None:
+    with pytest.raises(ValueError):
+        RegexGrader(name="re-bad-config", **kwargs)
+
+
+@pytest.mark.asyncio
+async def test_regex_grader_translates_stdlib_re_ascii_flag() -> None:
+    ascii_grader = RegexGrader(name="re-ascii", pattern=r"^\w+$", flags=re.ASCII)
+    unicode_grader = RegexGrader(name="re-unicode", pattern=r"^\w+$")
+
+    assert (await ascii_grader.grade(_sample(), _execution({"answer": "abc123"}))).status is (
+        GradeStatus.PASS
+    )
+    assert (await ascii_grader.grade(_sample(), _execution({"answer": "café"}))).status is (
+        GradeStatus.FAIL
+    )
+    assert (await unicode_grader.grade(_sample(), _execution({"answer": "café"}))).status is (
+        GradeStatus.PASS
+    )
