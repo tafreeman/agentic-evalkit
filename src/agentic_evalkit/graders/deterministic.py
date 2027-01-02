@@ -97,6 +97,27 @@ def _abstain_result(
     )
 
 
+def _pass_fail_result(
+    *,
+    sample: EvalSample,
+    grader: str,
+    grader_type: str,
+    passed: bool,
+    evidence: dict[str, Any],
+    now: datetime,
+) -> GradeResult:
+    return GradeResult(
+        sample_id=sample.sample_id,
+        grader=grader,
+        grader_type=grader_type,
+        status=GradeStatus.PASS if passed else GradeStatus.FAIL,
+        score=1.0 if passed else 0.0,
+        hard_gate=False,
+        evidence=evidence,
+        created_at=now,
+    )
+
+
 def _extract_value(
     execution: NormalizedExecutionResult,
     output_path: FieldPath,
@@ -128,35 +149,109 @@ def _extract_text_or_unavailable(
     output_path: FieldPath,
     now: datetime,
 ) -> str | GradeResult:
+    extra: dict[str, Any] | None = None
     if execution.status is not ExecutionStatus.COMPLETED or execution.output is None:
-        return _unavailable_result(
+        reason = "execution did not complete"
+    else:
+        found, raw_value = _extract_value(execution, output_path)
+        if not found:
+            reason = f"output path {list(output_path)!r} not found"
+            extra = {"output_path": list(output_path)}
+        else:
+            text = _coerce_text(raw_value)
+            if text is not None:
+                return text
+            reason = f"output path {list(output_path)!r} resolved to null"
+            extra = {"output_path": list(output_path)}
+    return _unavailable_result(
+        sample=sample,
+        grader=grader,
+        grader_type=grader_type,
+        reason=reason,
+        now=now,
+        extra=extra,
+    )
+
+
+def _resolve_target_pair(
+    *,
+    sample: EvalSample,
+    execution: NormalizedExecutionResult,
+    grader: str,
+    grader_type: str,
+    output_path: FieldPath,
+    configured_target: str | None,
+    case_sensitive: bool,
+    now: datetime,
+) -> tuple[str, str, str, str] | GradeResult:
+    text = _extract_text_or_unavailable(
+        sample=sample,
+        execution=execution,
+        grader=grader,
+        grader_type=grader_type,
+        output_path=output_path,
+        now=now,
+    )
+    if isinstance(text, GradeResult):
+        return text
+    target = configured_target if configured_target is not None else sample.reference
+    if not target:  # "" is in every string, so it would always pass
+        return _abstain_result(
             sample=sample,
             grader=grader,
             grader_type=grader_type,
-            reason="execution did not complete",
+            reason="sample has no reference answer",
             now=now,
         )
-    found, raw_value = _extract_value(execution, output_path)
-    if not found:
-        return _unavailable_result(
+    haystack = text if case_sensitive else text.casefold()
+    needle = target if case_sensitive else target.casefold()
+    return text, target, haystack, needle
+
+
+def _extract_json_or_result(
+    *,
+    sample: EvalSample,
+    execution: NormalizedExecutionResult,
+    grader: str,
+    grader_type: str,
+    output_path: FieldPath,
+    now: datetime,
+    unavailable_reason: str | None = None,
+) -> tuple[Any, GradeResult | None]:
+    reason: str | None = None
+    extra: dict[str, Any] | None = None
+    raw_value: JsonValue = None
+    if execution.status is not ExecutionStatus.COMPLETED or execution.output is None:
+        reason = "execution did not complete"
+    elif unavailable_reason is not None:
+        reason = unavailable_reason
+    else:
+        found, raw_value = _extract_value(execution, output_path)
+        if not found:
+            reason = f"output path {list(output_path)!r} not found"
+            extra = {"output_path": list(output_path)}
+    if reason is not None:
+        return None, _unavailable_result(
             sample=sample,
             grader=grader,
             grader_type=grader_type,
-            reason=f"output path {list(output_path)!r} not found",
+            reason=reason,
             now=now,
-            extra={"output_path": list(output_path)},
+            extra=extra,
         )
-    text = _coerce_text(raw_value)
-    if text is None:
-        return _unavailable_result(
-            sample=sample,
-            grader=grader,
-            grader_type=grader_type,
-            reason=f"output path {list(output_path)!r} resolved to null",
-            now=now,
-            extra={"output_path": list(output_path)},
-        )
-    return text
+    if isinstance(raw_value, str):
+        try:
+            return json.loads(raw_value), None
+        except json.JSONDecodeError as error:
+            return None, _pass_fail_result(
+                sample=sample,
+                grader=grader,
+                grader_type=grader_type,
+                passed=False,
+                evidence={"reason": "invalid JSON", "error": str(error)},
+                now=now,
+            )
+    return raw_value, None
 
 
 class NormalizedExactAssertionGrader:
@@ -177,7 +272,7 @@ class NormalizedExactAssertionGrader:
 
     async def grade(self, sample: EvalSample, execution: NormalizedExecutionResult) -> GradeResult:
         now = datetime.now(UTC)
-        extracted = _extract_text_or_unavailable(
+        text = _extract_text_or_unavailable(
             sample=sample,
             execution=execution,
             grader=self._name,
@@ -185,9 +280,8 @@ class NormalizedExactAssertionGrader:
             output_path=self._output_path,
             now=now,
         )
-        if isinstance(extracted, GradeResult):
-            return extracted
-        text = extracted
+        if isinstance(text, GradeResult):
+            return text
 
         target = self._expected if self._expected is not None else sample.reference
         if target is None:
@@ -202,13 +296,11 @@ class NormalizedExactAssertionGrader:
         canonical_extracted = _canonicalize(text, case_fold=self._case_fold)
         canonical_expected = _canonicalize(target, case_fold=self._case_fold)
         is_match = canonical_extracted == canonical_expected
-        return GradeResult(
-            sample_id=sample.sample_id,
+        return _pass_fail_result(
+            sample=sample,
             grader=self._name,
             grader_type="exact_match",
-            status=GradeStatus.PASS if is_match else GradeStatus.FAIL,
-            score=1.0 if is_match else 0.0,
-            hard_gate=False,
+            passed=is_match,
             evidence={
                 "extracted": text,
                 "expected": target,
@@ -216,7 +308,7 @@ class NormalizedExactAssertionGrader:
                 "canonical_expected": canonical_expected,
                 "case_fold": self._case_fold,
             },
-            created_at=now,
+            now=now,
         )
 
 
@@ -238,45 +330,32 @@ class ContainsGrader:
 
     async def grade(self, sample: EvalSample, execution: NormalizedExecutionResult) -> GradeResult:
         now = datetime.now(UTC)
-        extracted = _extract_text_or_unavailable(
+        resolved = _resolve_target_pair(
             sample=sample,
             execution=execution,
             grader=self._name,
             grader_type="contains",
             output_path=self._output_path,
+            configured_target=self._expected,
+            case_sensitive=self._case_sensitive,
             now=now,
         )
-        if isinstance(extracted, GradeResult):
-            return extracted
-        text = extracted
-
-        target = self._expected if self._expected is not None else sample.reference
-        if not target:  # "" is in every string, so it would always pass
-            return _abstain_result(
-                sample=sample,
-                grader=self._name,
-                grader_type="contains",
-                reason="sample has no reference answer",
-                now=now,
-            )
-
-        haystack = text if self._case_sensitive else text.casefold()
-        needle = target if self._case_sensitive else target.casefold()
+        if isinstance(resolved, GradeResult):
+            return resolved
+        text, target, haystack, needle = resolved
         matched = needle in haystack
-        return GradeResult(
-            sample_id=sample.sample_id,
+        return _pass_fail_result(
+            sample=sample,
             grader=self._name,
             grader_type="contains",
-            status=GradeStatus.PASS if matched else GradeStatus.FAIL,
-            score=1.0 if matched else 0.0,
-            hard_gate=False,
+            passed=matched,
             evidence={
                 "extracted": text,
                 "expected": target,
                 "case_sensitive": self._case_sensitive,
                 "matched": matched,
             },
-            created_at=now,
+            now=now,
         )
 
 
@@ -303,7 +382,7 @@ class ContainsSetGrader:
 
     async def grade(self, sample: EvalSample, execution: NormalizedExecutionResult) -> GradeResult:
         now = datetime.now(UTC)
-        extracted = _extract_text_or_unavailable(
+        text = _extract_text_or_unavailable(
             sample=sample,
             execution=execution,
             grader=self._name,
@@ -311,9 +390,8 @@ class ContainsSetGrader:
             output_path=self._output_path,
             now=now,
         )
-        if isinstance(extracted, GradeResult):
-            return extracted
-        text = extracted
+        if isinstance(text, GradeResult):
+            return text
 
         haystack = text if self._case_sensitive else text.casefold()
         matched_values: list[JsonValue] = []
@@ -326,13 +404,11 @@ class ContainsSetGrader:
                 missing_values.append(candidate)
 
         passed = not missing_values if self._mode == "all" else bool(matched_values)
-        return GradeResult(
-            sample_id=sample.sample_id,
+        return _pass_fail_result(
+            sample=sample,
             grader=self._name,
             grader_type=self._grader_type,
-            status=GradeStatus.PASS if passed else GradeStatus.FAIL,
-            score=1.0 if passed else 0.0,
-            hard_gate=False,
+            passed=passed,
             evidence={
                 "extracted": text,
                 "mode": self._mode,
@@ -340,7 +416,7 @@ class ContainsSetGrader:
                 "matched_values": matched_values,
                 "missing_values": missing_values,
             },
-            created_at=now,
+            now=now,
         )
 
 
@@ -362,45 +438,32 @@ class StartsWithGrader:
 
     async def grade(self, sample: EvalSample, execution: NormalizedExecutionResult) -> GradeResult:
         now = datetime.now(UTC)
-        extracted = _extract_text_or_unavailable(
+        resolved = _resolve_target_pair(
             sample=sample,
             execution=execution,
             grader=self._name,
             grader_type="starts_with",
             output_path=self._output_path,
+            configured_target=self._prefix,
+            case_sensitive=self._case_sensitive,
             now=now,
         )
-        if isinstance(extracted, GradeResult):
-            return extracted
-        text = extracted
-
-        target = self._prefix if self._prefix is not None else sample.reference
-        if not target:  # "" is in every string, so it would always pass
-            return _abstain_result(
-                sample=sample,
-                grader=self._name,
-                grader_type="starts_with",
-                reason="sample has no reference answer",
-                now=now,
-            )
-
-        haystack = text if self._case_sensitive else text.casefold()
-        needle = target if self._case_sensitive else target.casefold()
+        if isinstance(resolved, GradeResult):
+            return resolved
+        text, target, haystack, needle = resolved
         matched = haystack.startswith(needle)
-        return GradeResult(
-            sample_id=sample.sample_id,
+        return _pass_fail_result(
+            sample=sample,
             grader=self._name,
             grader_type="starts_with",
-            status=GradeStatus.PASS if matched else GradeStatus.FAIL,
-            score=1.0 if matched else 0.0,
-            hard_gate=False,
+            passed=matched,
             evidence={
                 "extracted": text,
                 "expected_prefix": target,
                 "case_sensitive": self._case_sensitive,
                 "matched": matched,
             },
-            created_at=now,
+            now=now,
         )
 
 
@@ -425,7 +488,7 @@ class RegexGrader:
 
     async def grade(self, sample: EvalSample, execution: NormalizedExecutionResult) -> GradeResult:
         now = datetime.now(UTC)
-        extracted = _extract_text_or_unavailable(
+        text = _extract_text_or_unavailable(
             sample=sample,
             execution=execution,
             grader=self._name,
@@ -433,9 +496,8 @@ class RegexGrader:
             output_path=self._output_path,
             now=now,
         )
-        if isinstance(extracted, GradeResult):
-            return extracted
-        text = extracted
+        if isinstance(text, GradeResult):
+            return text
 
         if self._compiled is not None:
             compiled = self._compiled
@@ -468,20 +530,18 @@ class RegexGrader:
                 )
 
         match = compiled.search(text)
-        return GradeResult(
-            sample_id=sample.sample_id,
+        return _pass_fail_result(
+            sample=sample,
             grader=self._name,
             grader_type="regex",
-            status=GradeStatus.PASS if match is not None else GradeStatus.FAIL,
-            score=1.0 if match is not None else 0.0,
-            hard_gate=False,
+            passed=match is not None,
             evidence={
                 "extracted": text,
                 "pattern": active_pattern,
                 "matched": match is not None,
                 "match": match.group(0) if match is not None else None,
             },
-            created_at=now,
+            now=now,
         )
 
 
@@ -499,52 +559,24 @@ class IsJsonGrader:
 
     async def grade(self, sample: EvalSample, execution: NormalizedExecutionResult) -> GradeResult:
         now = datetime.now(UTC)
-        if execution.status is not ExecutionStatus.COMPLETED or execution.output is None:
-            return _unavailable_result(
-                sample=sample,
-                grader=self._name,
-                grader_type="is_json",
-                reason="execution did not complete",
-                now=now,
-            )
-        found, raw_value = _extract_value(execution, self._output_path)
-        if not found:
-            return _unavailable_result(
-                sample=sample,
-                grader=self._name,
-                grader_type="is_json",
-                reason=f"output path {list(self._output_path)!r} not found",
-                now=now,
-                extra={"output_path": list(self._output_path)},
-            )
-
-        if isinstance(raw_value, str):
-            try:
-                parsed: Any = json.loads(raw_value)
-            except json.JSONDecodeError as error:
-                return GradeResult(
-                    sample_id=sample.sample_id,
-                    grader=self._name,
-                    grader_type="is_json",
-                    status=GradeStatus.FAIL,
-                    score=0.0,
-                    hard_gate=False,
-                    evidence={"reason": "invalid JSON", "error": str(error)},
-                    created_at=now,
-                )
-            parsed_type = type(parsed).__name__
-        else:
-            parsed_type = type(raw_value).__name__
-
-        return GradeResult(
-            sample_id=sample.sample_id,
+        parsed, early_result = _extract_json_or_result(
+            sample=sample,
+            execution=execution,
             grader=self._name,
             grader_type="is_json",
-            status=GradeStatus.PASS,
-            score=1.0,
-            hard_gate=False,
-            evidence={"valid": True, "parsed_type": parsed_type},
-            created_at=now,
+            output_path=self._output_path,
+            now=now,
+        )
+        if early_result is not None:
+            return early_result
+
+        return _pass_fail_result(
+            sample=sample,
+            grader=self._name,
+            grader_type="is_json",
+            passed=True,
+            evidence={"valid": True, "parsed_type": type(parsed).__name__},
+            now=now,
         )
 
 
@@ -576,86 +608,41 @@ class JsonSchemaGrader:
         self._name = name
         self._schema = schema
         self._output_path = output_path
-        self._validator: Any | None = _load_jsonschema_validator(schema)
+        self._validator: Any = _load_jsonschema_validator(schema)
 
     async def grade(self, sample: EvalSample, execution: NormalizedExecutionResult) -> GradeResult:
         now = datetime.now(UTC)
-        if execution.status is not ExecutionStatus.COMPLETED or execution.output is None:
-            return _unavailable_result(
-                sample=sample,
-                grader=self._name,
-                grader_type="json_schema",
-                reason="execution did not complete",
-                now=now,
-            )
-        if self._validator is None:
-            return _unavailable_result(
-                sample=sample,
-                grader=self._name,
-                grader_type="json_schema",
-                reason="jsonschema package is not installed",
-                now=now,
-            )
-        found, raw_value = _extract_value(execution, self._output_path)
-        if not found:
-            return _unavailable_result(
-                sample=sample,
-                grader=self._name,
-                grader_type="json_schema",
-                reason=f"output path {list(self._output_path)!r} not found",
-                now=now,
-                extra={"output_path": list(self._output_path)},
-            )
-
-        instance: Any
-        if isinstance(raw_value, str):
-            try:
-                instance = json.loads(raw_value)
-            except json.JSONDecodeError as error:
-                return GradeResult(
-                    sample_id=sample.sample_id,
-                    grader=self._name,
-                    grader_type="json_schema",
-                    status=GradeStatus.FAIL,
-                    score=0.0,
-                    hard_gate=False,
-                    evidence={"reason": "invalid JSON", "error": str(error)},
-                    created_at=now,
-                )
-        else:
-            instance = raw_value
-
-        errors = sorted(self._validator.iter_errors(instance), key=lambda err: list(err.path))
-        if errors:
-            return GradeResult(
-                sample_id=sample.sample_id,
-                grader=self._name,
-                grader_type="json_schema",
-                status=GradeStatus.FAIL,
-                score=0.0,
-                hard_gate=False,
-                evidence={
-                    "valid": False,
-                    "errors": [
-                        {
-                            "path": ".".join(str(part) for part in err.path) or "<root>",
-                            "message": err.message,
-                        }
-                        for err in errors
-                    ],
-                },
-                created_at=now,
-            )
-
-        return GradeResult(
-            sample_id=sample.sample_id,
+        instance, early_result = _extract_json_or_result(
+            sample=sample,
+            execution=execution,
             grader=self._name,
             grader_type="json_schema",
-            status=GradeStatus.PASS,
-            score=1.0,
-            hard_gate=False,
-            evidence={"valid": True},
-            created_at=now,
+            output_path=self._output_path,
+            now=now,
+            unavailable_reason=(
+                "jsonschema package is not installed" if self._validator is None else None
+            ),
+        )
+        if early_result is not None:
+            return early_result
+
+        errors = sorted(self._validator.iter_errors(instance), key=lambda err: list(err.path))
+        evidence: dict[str, Any] = {"valid": not errors}
+        if errors:
+            evidence["errors"] = [
+                {
+                    "path": ".".join(str(part) for part in err.path) or "<root>",
+                    "message": err.message,
+                }
+                for err in errors
+            ]
+        return _pass_fail_result(
+            sample=sample,
+            grader=self._name,
+            grader_type="json_schema",
+            passed=not errors,
+            evidence=evidence,
+            now=now,
         )
 
 
