@@ -15,17 +15,23 @@ import asyncio
 import json
 import math
 import random
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from typing import TYPE_CHECKING, Final
 from urllib.parse import urlsplit, urlunsplit
 
+import httpcore
 import httpx
 
 from agentic_evalkit._hashing import sha256_digest
+from agentic_evalkit.errors import ManifestValidationError
 from agentic_evalkit.graders.judge import (
     JudgeRequest,
     JudgeResponse,
     JudgeResponseStatus,
+)
+from agentic_evalkit.models._url_safety import (
+    resolve_and_validate_host,
+    validate_judge_base_url,
 )
 
 if TYPE_CHECKING:
@@ -95,6 +101,88 @@ def _is_retryable_status(status_code: int) -> bool:
     return status_code == 429 or 500 <= status_code < 600
 
 
+class _SsrfGuardedNetworkBackend(httpcore.AsyncNetworkBackend):
+    """Async network backend that validates DNS resolution and pins TCP connections."""
+
+    def __init__(self, inner: httpcore.AsyncNetworkBackend) -> None:
+        self._inner = inner
+
+    async def connect_tcp(
+        self,
+        host: str,
+        port: int,
+        timeout: float | None = None,  # noqa: ASYNC109 -- matches httpcore.AsyncNetworkBackend
+        local_address: str | None = None,
+        socket_options: Iterable[httpcore.SOCKET_OPTION] | None = None,
+    ) -> httpcore.AsyncNetworkStream:
+        try:
+            resolved_ips = await asyncio.to_thread(
+                resolve_and_validate_host,
+                host,
+                port,
+                allow_private=False,
+            )
+        except ValueError as exc:
+            raise ManifestValidationError(
+                message=str(exc),
+                context={"errors": ({"path": "grader_config.base_url", "message": str(exc)},)},
+            ) from exc
+        except OSError as exc:
+            raise httpcore.ConnectError(f"failed to resolve judge host {host!r}: {exc}") from exc
+
+        last_error: Exception | None = None
+        for pinned_ip in resolved_ips:
+            try:
+                return await self._inner.connect_tcp(
+                    pinned_ip,
+                    port,
+                    timeout=timeout,
+                    local_address=local_address,
+                    socket_options=socket_options,
+                )
+            except Exception as exc:
+                last_error = exc
+        if last_error is not None:
+            raise last_error
+        raise httpcore.ConnectError(f"failed to connect to judge host {host!r}")
+
+    async def connect_unix_socket(
+        self,
+        path: str,
+        timeout: float | None = None,  # noqa: ASYNC109 -- matches httpcore.AsyncNetworkBackend
+        socket_options: Iterable[httpcore.SOCKET_OPTION] | None = None,
+    ) -> httpcore.AsyncNetworkStream:  # pragma: no cover
+        raise ManifestValidationError(
+            message="unix domain sockets are not permitted for llm-judge@1 endpoints",
+            context={
+                "errors": (
+                    {
+                        "path": "grader_config.base_url",
+                        "message": "unix domain sockets are not permitted",
+                    },
+                )
+            },
+        )
+
+    async def sleep(self, seconds: float) -> None:  # pragma: no cover
+        await self._inner.sleep(seconds)
+
+
+def _install_ssrf_guard(client: httpx.AsyncClient) -> None:
+    """Wrap an owned ``httpx.AsyncHTTPTransport`` pool with DNS-pinned SSRF checks."""
+    transport = getattr(client, "_transport", None)
+    if not isinstance(transport, httpx.AsyncHTTPTransport):
+        return
+    pool = getattr(transport, "_pool", None)
+    if not isinstance(pool, httpcore.AsyncConnectionPool):
+        return
+    inner_backend = getattr(pool, "_network_backend", None)
+    if isinstance(inner_backend, httpcore.AsyncNetworkBackend) and not isinstance(
+        inner_backend, _SsrfGuardedNetworkBackend
+    ):
+        pool._network_backend = _SsrfGuardedNetworkBackend(inner_backend)
+
+
 class HttpLlmJudgeClient:
     """OpenAI-compatible HTTP implementation of :class:`JudgeClient`."""
 
@@ -114,11 +202,26 @@ class HttpLlmJudgeClient:
         base_delay_seconds: float = _DEFAULT_BASE_DELAY_SECONDS,
         max_delay_seconds: float = _DEFAULT_MAX_DELAY_SECONDS,
         sleep: SleepFn = _default_sleep,
+        allow_private_urls: bool = False,
     ) -> None:
-        self._endpoint = _canonical_chat_completions_url(base_url)
+        validated_base_url = validate_judge_base_url(
+            base_url,
+            allow_private=allow_private_urls,
+            resolve_dns=False,
+        )
+        self._endpoint = _canonical_chat_completions_url(validated_base_url)
         self._model = model
         self._rubric = rubric
-        self._client = client if client is not None else httpx.AsyncClient(timeout=timeout_seconds)
+        self._allow_private_urls = allow_private_urls
+        if client is not None:
+            self._client = client
+        else:
+            self._client = httpx.AsyncClient(
+                timeout=timeout_seconds,
+                follow_redirects=False,
+            )
+            if not allow_private_urls:
+                _install_ssrf_guard(self._client)
         self._headers = headers
         self._temperature = temperature
         self._max_tokens = max_tokens
@@ -155,6 +258,7 @@ class HttpLlmJudgeClient:
                     json=payload,
                     headers=raw_headers,
                     timeout=self._timeout_seconds,
+                    follow_redirects=False,
                 )
             except (httpx.TimeoutException, TimeoutError) as exc:
                 return JudgeResponse(
@@ -197,6 +301,17 @@ class HttpLlmJudgeClient:
                     abstained=False,
                     status=status,
                     rationale=f"judge HTTP status {response.status_code} after retries",
+                )
+
+            if 300 <= response.status_code < 400:
+                return JudgeResponse(
+                    fingerprint=self.fingerprint,
+                    verdict="error",
+                    score=None,
+                    parse_ok=True,
+                    abstained=False,
+                    status=JudgeResponseStatus.ERROR,
+                    rationale=f"judge HTTP redirect ({response.status_code}) blocked",
                 )
 
             if response.status_code >= 400:
