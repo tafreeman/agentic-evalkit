@@ -119,16 +119,19 @@ def _format_limit_value(kind: RunLimitKind, value: int | float) -> str:
     return f"{value * 100:.1f}%"
 
 
-def _format_halt_reason(halt_reason: RunHaltReason) -> str:
+def _format_halt_detail(halt_reason: RunHaltReason) -> str:
     label = _LIMIT_KIND_LABELS[halt_reason.limit_kind]
     threshold_text = _format_limit_value(halt_reason.limit_kind, halt_reason.threshold)
     observed_text = _format_limit_value(halt_reason.limit_kind, halt_reason.observed)
     attempt_word = "attempt" if halt_reason.skipped_attempts == 1 else "attempts"
     return (
         f"The {label} limit of {threshold_text} was reached at {observed_text}, "
-        f"and {halt_reason.skipped_attempts:,} {attempt_word} did not run. "
-        "The counts below cover only the attempts that did."
+        f"and {halt_reason.skipped_attempts:,} {attempt_word} did not run."
     )
+
+
+def _format_halt_reason(halt_reason: RunHaltReason) -> str:
+    return f"{_format_halt_detail(halt_reason)} The counts below cover only the attempts that did."
 
 
 def _format_provenance_field_label(field_name: str) -> str:
@@ -239,6 +242,17 @@ def _build_comparison_view_model(
         },
     ]
 
+    halt_entries: list[dict[str, str]] = [
+        {
+            "role": role,
+            "run_id": run.run_id,
+            "detail": _format_halt_detail(run.halt_reason),
+        }
+        for role, run in (("Baseline", left), ("Candidate", right))
+        if run.halt_reason is not None
+    ]
+    halt_roles_summary = _join_human_list([entry["role"].lower() for entry in halt_entries])
+
     return {
         "dataset_split": right_split,
         "generated_at": _format_timestamp(generated_at, fallback="Not recorded"),
@@ -247,6 +261,9 @@ def _build_comparison_view_model(
         "waived_count": len(waived_labels),
         "has_waived_provenance": bool(waived_labels),
         "provenance_rows": provenance_rows,
+        "halt_entries": halt_entries,
+        "has_early_halt": bool(halt_entries),
+        "halt_roles_summary": halt_roles_summary,
     }
 
 
