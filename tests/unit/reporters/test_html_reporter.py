@@ -1449,3 +1449,257 @@ def test_html_formatting_helper_edge_cases() -> None:
         html_module._join_human_list(("Adapter", "Grader", "Code fingerprint"))
         == "Adapter, Grader, and Code fingerprint"
     )
+
+
+def test_html_comparison_no_early_halt_omits_halt_banner(
+    tmp_path: Path, pass_error_timeout_and_provenance_run: EvalRunResult
+) -> None:
+    from agentic_evalkit.reporters import HtmlComparisonReporter
+    from agentic_evalkit.stats import compare_runs
+
+    left = pass_error_timeout_and_provenance_run.model_copy(update={"run_id": "run-base-clean"})
+    right = left.model_copy(update={"run_id": "run-cand-clean"})
+    comparison = compare_runs(left, right, bootstrap_samples=200, seed=42)
+
+    content = (
+        HtmlComparisonReporter()
+        .write(
+            left,
+            right,
+            comparison,
+            tmp_path / "diff-no-halt.html",
+            generated_at="2026-12-31T10:05:01Z",
+        )
+        .read_text(encoding="utf-8")
+    )
+    visible_body, _, _ = content.partition('<script id="embedded-compare-data"')
+
+    assert '<div class="halt-banner"' not in visible_body
+    assert "Stopped early." not in visible_body
+    assert "Early halt (" not in visible_body
+    assert "Paired counts and pass rate deltas below cover only completed paired attempts." not in (
+        visible_body
+    )
+
+
+def test_html_comparison_baseline_halted_only_renders_halt_banner(
+    tmp_path: Path, pass_error_timeout_and_provenance_run: EvalRunResult
+) -> None:
+    from agentic_evalkit.reporters import HtmlComparisonReporter
+    from agentic_evalkit.stats import compare_runs
+
+    left = pass_error_timeout_and_provenance_run.model_copy(
+        update={
+            "run_id": "run-base-042",
+            "halt_reason": RunHaltReason(
+                limit_kind=RunLimitKind.TIME,
+                threshold=60.0,
+                observed=61.2345,
+                skipped_attempts=1,
+            ),
+        }
+    )
+    right = pass_error_timeout_and_provenance_run.model_copy(update={"run_id": "run-cand-043"})
+    comparison = compare_runs(left, right, bootstrap_samples=200, seed=42)
+
+    content = (
+        HtmlComparisonReporter()
+        .write(
+            left,
+            right,
+            comparison,
+            tmp_path / "diff-left-halt.html",
+            generated_at="2026-12-31T10:05:01Z",
+        )
+        .read_text(encoding="utf-8")
+    )
+    visible_body, _, _ = content.partition('<script id="embedded-compare-data"')
+
+    assert visible_body.count('<div class="halt-banner" role="status">') == 1
+    assert "<strong>Stopped early.</strong>" in visible_body
+    assert (
+        "Baseline (run-base-042): The time limit of 60.0 s was reached at 61.2 s, "
+        "and 1 attempt did not run."
+    ) in visible_body
+    assert "Paired counts and pass rate deltas below cover only completed paired attempts." in (
+        visible_body
+    )
+    assert "Candidate (run-cand-043):" not in visible_body
+    assert '<ul class="halt-banner-list">' not in visible_body
+    assert (
+        "Early halt (baseline): paired counts and pass rate deltas cover only completed "
+        "paired attempts."
+    ) in visible_body
+
+
+def test_html_comparison_candidate_halted_only_renders_above_regression_gate(
+    tmp_path: Path, pass_error_timeout_and_provenance_run: EvalRunResult
+) -> None:
+    from agentic_evalkit.reporters import HtmlComparisonReporter
+    from agentic_evalkit.stats import compare_runs
+
+    left = pass_error_timeout_and_provenance_run.model_copy(update={"run_id": "run-base-042"})
+    right = pass_error_timeout_and_provenance_run.model_copy(
+        update={
+            "run_id": "run-cand-043",
+            "halt_reason": RunHaltReason(
+                limit_kind=RunLimitKind.COST,
+                threshold=0.5,
+                observed=0.5234,
+                skipped_attempts=18,
+            ),
+        }
+    )
+    comparison = compare_runs(left, right, bootstrap_samples=200, seed=42)
+    gate = {
+        "passed": True,
+        "mode": "ci",
+        "observed": 0.025,
+        "threshold": -0.02,
+        "max_regression": 0.02,
+    }
+
+    content = (
+        HtmlComparisonReporter()
+        .write(
+            left,
+            right,
+            comparison,
+            tmp_path / "diff-right-halt.html",
+            gate=gate,
+            generated_at="2026-12-31T10:05:01Z",
+        )
+        .read_text(encoding="utf-8")
+    )
+    visible_body, _, _ = content.partition('<script id="embedded-compare-data"')
+
+    assert visible_body.count('<div class="halt-banner" role="status">') == 1
+    assert (
+        "Candidate (run-cand-043): The cost limit of $0.50 was reached at $0.52, "
+        "and 18 attempts did not run."
+    ) in visible_body
+    assert "Baseline (run-base-042):" not in visible_body
+    assert (
+        "Early halt (candidate): paired counts and pass rate deltas cover only completed "
+        "paired attempts."
+    ) in visible_body
+    # Early-halt banner appears between the provenance panel and the regression gate banner.
+    prov_idx = visible_body.index("</details>")
+    halt_idx = visible_body.index('<div class="halt-banner" role="status">')
+    gate_idx = visible_body.index("Regression Gate PASS:")
+    assert prov_idx < halt_idx < gate_idx
+
+
+def test_html_comparison_both_runs_halted_groups_into_single_banner_across_limit_kinds(
+    tmp_path: Path, pass_error_timeout_and_provenance_run: EvalRunResult
+) -> None:
+    from agentic_evalkit.reporters import HtmlComparisonReporter
+    from agentic_evalkit.stats import compare_runs
+
+    pairs: list[tuple[RunHaltReason, str, RunHaltReason, str]] = [
+        (
+            RunHaltReason(
+                limit_kind=RunLimitKind.COST,
+                threshold=0.002,
+                observed=0.0021,
+                skipped_attempts=1,
+            ),
+            "The cost limit of $0.002 was reached at $0.0021, and 1 attempt did not run.",
+            RunHaltReason(
+                limit_kind=RunLimitKind.TOKENS,
+                threshold=1000,
+                observed=1250,
+                skipped_attempts=7,
+            ),
+            (
+                "The token limit of 1,000 tokens was reached at 1,250 tokens, "
+                "and 7 attempts did not run."
+            ),
+        ),
+        (
+            RunHaltReason(
+                limit_kind=RunLimitKind.TIME,
+                threshold=30.0,
+                observed=31.4,
+                skipped_attempts=2,
+            ),
+            "The time limit of 30.0 s was reached at 31.4 s, and 2 attempts did not run.",
+            RunHaltReason(
+                limit_kind=RunLimitKind.ERROR_COUNT,
+                threshold=5,
+                observed=5,
+                skipped_attempts=1,
+            ),
+            "The error count limit of 5 errors was reached at 5 errors, and 1 attempt did not run.",
+        ),
+        (
+            RunHaltReason(
+                limit_kind=RunLimitKind.ERROR_RATE,
+                threshold=0.25,
+                observed=1 / 3,
+                skipped_attempts=3,
+            ),
+            "The error rate limit of 25.0% was reached at 33.3%, and 3 attempts did not run.",
+            RunHaltReason(
+                limit_kind=RunLimitKind.COST,
+                threshold=0.5,
+                observed=0.52,
+                skipped_attempts=4,
+            ),
+            "The cost limit of $0.50 was reached at $0.52, and 4 attempts did not run.",
+        ),
+    ]
+
+    for idx, (left_halt, left_expected, right_halt, right_expected) in enumerate(pairs):
+        left = pass_error_timeout_and_provenance_run.model_copy(
+            update={
+                "run_id": f"run-base-{idx}",
+                "halt_reason": left_halt,
+            }
+        )
+        right = pass_error_timeout_and_provenance_run.model_copy(
+            update={
+                "run_id": f"run-cand-{idx}",
+                "manifest": pass_error_timeout_and_provenance_run.manifest.model_copy(
+                    update={"environment_fingerprint": "darwin-arm64-py312"}
+                ),
+                "halt_reason": right_halt,
+            }
+        )
+        comparison = compare_runs(
+            left, right, bootstrap_samples=200, seed=42, allow_cross_environment=True
+        )
+        content = (
+            HtmlComparisonReporter()
+            .write(
+                left,
+                right,
+                comparison,
+                tmp_path / f"diff-both-halt-{idx}.html",
+                gate={
+                    "passed": False,
+                    "mode": "point",
+                    "observed": -0.05,
+                    "threshold": -0.02,
+                    "max_regression": 0.02,
+                },
+                generated_at="2026-12-31T10:05:01Z",
+            )
+            .read_text(encoding="utf-8")
+        )
+        visible_body, _, _ = content.partition('<script id="embedded-compare-data"')
+
+        assert visible_body.count('<div class="halt-banner" role="status">') == 1
+        assert '<ul class="halt-banner-list">' in visible_body
+        assert f"<strong>Baseline (run-base-{idx}):</strong> {left_expected}" in visible_body
+        assert f"<strong>Candidate (run-cand-{idx}):</strong> {right_expected}" in visible_body
+        assert (
+            "Paired counts and pass rate deltas below cover only completed paired attempts."
+            in visible_body
+        )
+        assert (
+            "Early halt (baseline and candidate): paired counts and pass rate deltas cover "
+            "only completed paired attempts."
+        ) in visible_body
+        assert "Cross-environment comparison:" in visible_body
+        assert "Regression Gate FAIL:" in visible_body

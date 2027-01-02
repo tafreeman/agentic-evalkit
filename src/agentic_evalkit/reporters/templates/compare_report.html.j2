@@ -119,6 +119,9 @@
         Paired observations: {{ comparison.paired_count }}, Regressions: {{ diff_summary.regressions }},
         Improvements: {{ diff_summary.improvements }}, Unchanged: {{ diff_summary.unchanged }},
         Unpaired: {{ diff_summary.unpaired }}.
+        {%- if compare_meta.has_early_halt %}
+        Early halt ({{ compare_meta.halt_roles_summary }}): paired counts and pass rate deltas cover only completed paired attempts.
+        {%- endif %}
       </p>
     </noscript>
 
@@ -186,6 +189,23 @@
         </table>
       </div>
     </details>
+
+    {% if compare_meta.has_early_halt %}
+    <div class="halt-banner" role="status">
+      {% if compare_meta.halt_entries|length == 1 %}
+      {% set entry = compare_meta.halt_entries[0] %}
+      <strong>Stopped early.</strong> {{ entry.role }} ({{ entry.run_id }}): {{ entry.detail }} Paired counts and pass rate deltas below cover only completed paired attempts.
+      {% else %}
+      <strong>Stopped early.</strong>
+      <ul class="halt-banner-list">
+        {% for entry in compare_meta.halt_entries %}
+        <li><strong>{{ entry.role }} ({{ entry.run_id }}):</strong> {{ entry.detail }}</li>
+        {% endfor %}
+      </ul>
+      <p class="halt-banner-note">Paired counts and pass rate deltas below cover only completed paired attempts.</p>
+      {% endif %}
+    </div>
+    {% endif %}
 
     {% if gate %}
     {% set gate_metric_label = "Upper 95% bound of the pass rate delta" if gate.mode == "ci" else "Pass rate delta" %}
