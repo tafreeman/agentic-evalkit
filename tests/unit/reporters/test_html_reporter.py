@@ -1151,6 +1151,53 @@ def test_html_reports_include_inline_error_banners_clean_labels_and_block_contro
     assert 'hasAnyError ? "Error Details (!)" : "Error Details"' in compare_html
 
 
+def test_html_reports_gate_expand_on_overflow_and_add_tool_call_actions(
+    tmp_path: Path, pass_error_timeout_and_provenance_run: EvalRunResult
+) -> None:
+    from agentic_evalkit.reporters import HtmlComparisonReporter
+    from agentic_evalkit.stats import compare_runs
+
+    run = pass_error_timeout_and_provenance_run
+    single_html = (
+        HtmlReporter().write(run, tmp_path / "run.html", generated_at="fixed").read_text("utf-8")
+    )
+
+    right = run.model_copy(update={"run_id": "run-002"})
+    comparison = compare_runs(run, right, bootstrap_samples=200, seed=7)
+    compare_html = (
+        HtmlComparisonReporter()
+        .write(run, right, comparison, tmp_path / "diff.html", generated_at="fixed")
+        .read_text("utf-8")
+    )
+
+    for content in (single_html, compare_html):
+        # Shared block actions helper and hidden Expand default
+        assert "function createBlockActions(pre, rawText, blockLabel)" in content
+        assert "expandBtn.hidden = true;" in content
+        assert "pre._expandBtn = expandBtn;" in content
+        assert ".block-action-btn[hidden]" in content
+
+        # Overflow measurement skips hidden panels and preserves expanded blocks
+        assert "function syncCodeBlockExpandButton(pre)" in content
+        assert "function syncCodeBlockExpandButtons(root)" in content
+        assert "if (pre.clientHeight <= 0)" in content
+        assert 'var isExpanded = pre.classList.contains("is-expanded");' in content
+        assert "var hasOverflow = pre.scrollHeight > pre.clientHeight + 1;" in content
+        assert "pre._expandBtn.hidden = !(isExpanded || hasOverflow);" in content
+
+        # Sync hooks on drawer mount, tab switch, and debounced window resize
+        assert "syncCodeBlockExpandButtons(drawer);" in content
+        assert "syncCodeBlockExpandButtons(panels[tabId]);" in content
+        assert 'window.addEventListener("resize"' in content
+
+        # Tool call cards share Copy & overflow-gated Expand controls in a flex header
+        assert ".tool-call-head {" in content
+        assert "justify-content: space-between;" in content
+        assert 'body.id = "code-box-" + String(codeBlockSeq);' in content
+        assert 'head.appendChild(el("span", "tool-call-title", callTitle));' in content
+        assert "head.appendChild(createBlockActions(body, rawText, callLabel));" in content
+
+
 # --- Shared presentation formatters and comparison provenance ---------------
 
 
