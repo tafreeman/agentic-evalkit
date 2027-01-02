@@ -65,8 +65,8 @@ def _dummy_run_result(manifest: EvalRunManifest) -> EvalRunResult:
 def test_openai_and_anthropic_manifests_load_validate_and_round_trip(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("MY_OPENAI_KEY", "sk-secret-openai-never-saved")
-    monkeypatch.setenv("MY_ANTHROPIC_KEY", "sk-ant-secret-never-saved")
+    monkeypatch.setenv("AGENTIC_EVALKIT_OPENAI_KEY", "sk-secret-openai-never-saved")
+    monkeypatch.setenv("AGENTIC_EVALKIT_ANTHROPIC_KEY", "sk-ant-secret-never-saved")
 
     openai_yaml = tmp_path / "openai.yaml"
     openai_yaml.write_text(
@@ -82,7 +82,7 @@ target:
   kind: openai
   model: gpt-4o-mini
   base_url: http://localhost:11434/v1
-  credential_hook: MY_OPENAI_KEY
+  credential_hook: AGENTIC_EVALKIT_OPENAI_KEY
   system_prompt: Solve the problem.
   prompt_template: "Question: {{ question }}"
   output_key: answer
@@ -95,7 +95,7 @@ target:
         encoding="utf-8",
     )
 
-    loaded_openai = load_manifest(openai_yaml)
+    loaded_openai = load_manifest(openai_yaml, allow_private_targets=True)
     assert isinstance(loaded_openai.target, OpenAiTargetConfig)
     assert loaded_openai.target.model == "gpt-4o-mini"
     assert loaded_openai.target.seed == 7
@@ -103,7 +103,9 @@ target:
     assert "sk-secret-openai-never-saved" not in dumped_openai
     round_trip_openai = tmp_path / "openai-rt.yaml"
     round_trip_openai.write_text(dumped_openai, encoding="utf-8")
-    assert load_manifest(round_trip_openai).target == loaded_openai.target
+    assert (
+        load_manifest(round_trip_openai, allow_private_targets=True).target == loaded_openai.target
+    )
 
     anthropic_yaml = tmp_path / "anthropic.yaml"
     anthropic_yaml.write_text(
@@ -118,7 +120,7 @@ grader: normalized-exact@1
 target:
   kind: anthropic
   model: claude-sonnet-4-5
-  credential_hook: MY_ANTHROPIC_KEY
+  credential_hook: AGENTIC_EVALKIT_ANTHROPIC_KEY
   system_prompt: Solve carefully.
   prompt_field: question
   max_tokens: 512
@@ -177,21 +179,25 @@ def test_build_target_fails_fast_on_missing_credentials_and_allows_local_base_ur
 ) -> None:
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
-    monkeypatch.delenv("CUSTOM_KEY", raising=False)
+    monkeypatch.delenv("AGENTIC_EVALKIT_CUSTOM_KEY", raising=False)
 
     with pytest.raises(ManifestValidationError, match="OPENAI_API_KEY"):
         _build_target(OpenAiTargetConfig(model="gpt-4o-mini"))
 
-    with pytest.raises(ManifestValidationError, match="CUSTOM_KEY"):
-        _build_target(OpenAiTargetConfig(model="gpt-4o-mini", credential_hook="CUSTOM_KEY"))
+    with pytest.raises(ManifestValidationError, match="AGENTIC_EVALKIT_CUSTOM_KEY"):
+        _build_target(
+            OpenAiTargetConfig(model="gpt-4o-mini", credential_hook="AGENTIC_EVALKIT_CUSTOM_KEY")
+        )
 
     with pytest.raises(ManifestValidationError, match="ANTHROPIC_API_KEY"):
         _build_target(AnthropicTargetConfig(model="claude-sonnet-4-5"))
 
-    # Local OpenAI-compatible server with base_url and no credential_hook works without an API key.
-    local_openai = _build_target(
-        OpenAiTargetConfig(model="llama3", base_url="http://localhost:11434/v1")
+    # Local OpenAI-compatible server with base_url and no credential_hook works when opted in.
+    local_cfg = OpenAiTargetConfig.model_validate(
+        {"model": "llama3", "base_url": "http://localhost:11434/v1"},
+        context={"allow_private_targets": True},
     )
+    local_openai = _build_target(local_cfg, allow_private_targets=True)
     assert isinstance(local_openai, OpenAiTarget)
 
     monkeypatch.setenv("OPENAI_API_KEY", "sk-test-openai-key")

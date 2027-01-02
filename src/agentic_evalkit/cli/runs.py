@@ -45,14 +45,12 @@ from __future__ import annotations
 import asyncio
 import importlib
 import os
-import re
 import shlex
 import sys
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated
-from urllib.parse import urlparse
 
 import httpx
 import typer
@@ -128,6 +126,11 @@ from agentic_evalkit.reporters import REPORTER_FORMATS
 from agentic_evalkit.runner import EvalRunner
 from agentic_evalkit.selection import planned_total_samples, resolve_shuffle_seed
 from agentic_evalkit.stats import build_report_aggregates
+from agentic_evalkit.targets._http_common import (
+    is_custom_base_url,
+    validate_credential_hook,
+    validate_outbound_url,
+)
 from agentic_evalkit.targets.callable import CallableTarget
 from agentic_evalkit.targets.http import HttpTarget
 from agentic_evalkit.targets.subprocess import SubprocessTarget
@@ -205,7 +208,6 @@ _KNOWN_ADAPTERS: dict[str, BenchmarkAdapter] = {
 # --- init ---------------------------------------------------------------
 
 _VALID_TARGET_KINDS: frozenset[str] = frozenset({"callable", "subprocess", "http"})
-_ENV_VAR_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _STARTER_TARGET_FILENAME = "starter_target.py"
 _STARTER_CALLABLE_IMPORT = "starter_target:starter_target"
 
@@ -364,31 +366,24 @@ def _parse_subprocess_command(target_cmd: str) -> tuple[str, ...]:
     return tuple(argv)
 
 
-def _validate_http_url(url: str) -> str:
-    parsed = urlparse(url)
-    if parsed.scheme not in {"http", "https"} or not parsed.netloc or "${" in url:
+def _validate_http_url(url: str, *, allow_private_targets: bool = False) -> str:
+    try:
+        return validate_outbound_url(url, allow_private=allow_private_targets)
+    except ValueError as error:
         raise ManifestValidationError(
-            message=(
-                f"--target-url {url!r} must be an http:// or https:// URL "
-                "without shell variable interpolation"
-            ),
-            context={"errors": ({"path": "target_url", "message": "invalid HTTP(S) URL"},)},
-        )
-    return url
+            message=f"--target-url {url!r} is not allowed: {error}",
+            context={"errors": ({"path": "target_url", "message": str(error)},)},
+        ) from error
 
 
 def _validate_credential_hook(credential_hook: str) -> str:
-    if not _ENV_VAR_NAME_RE.match(credential_hook):
+    try:
+        return validate_credential_hook(credential_hook)
+    except ValueError as error:
         raise ManifestValidationError(
-            message=(
-                f"--credential-hook {credential_hook!r} must be an environment variable name "
-                "(e.g. AGENT_TOKEN), never a literal secret or '${VAR}' expression"
-            ),
-            context={
-                "errors": ({"path": "credential_hook", "message": "must be an env var identifier"},)
-            },
-        )
-    return credential_hook
+            message=f"--credential-hook {credential_hook!r} is not allowed: {error}",
+            context={"errors": ({"path": "credential_hook", "message": str(error)},)},
+        ) from error
 
 
 def _resolve_init_target(
@@ -713,10 +708,23 @@ def _manifest_document_for_template(
 @app.command()
 def validate(
     manifest_path: Annotated[Path, typer.Argument(help="Path to a manifest YAML file.")],
+    allow_private_targets: Annotated[
+        bool,
+        typer.Option(
+            "--allow-private-targets",
+            help=(
+                "Allow private/loopback HTTP target URLs and pairing a custom "
+                "base_url with a credential_hook."
+            ),
+        ),
+    ] = False,
     debug: Annotated[bool, typer.Option("--debug", help="Show full tracebacks on error.")] = False,
 ) -> None:
     """Validate a manifest file without running anything."""
-    document = run_cli_command(lambda: load_manifest(manifest_path), debug=debug)
+    document = run_cli_command(
+        lambda: load_manifest(manifest_path, allow_private_targets=allow_private_targets),
+        debug=debug,
+    )
     prefix = Text("valid", style="bold green")
     detail = safe_text(f": {manifest_path} (run_name={document.manifest.run_name!r})")
     console.print(Text.assemble(prefix, detail), soft_wrap=True)
@@ -791,25 +799,64 @@ def _load_subprocess_target(config: SubprocessTargetConfig) -> ExecutionTarget:
     return SubprocessTarget(command=config.argv)
 
 
-def _load_http_target(config: HttpTargetConfig) -> ExecutionTarget:
+def _validate_target_url(
+    url: str,
+    *,
+    path: str,
+    allow_private_targets: bool,
+) -> str:
+    try:
+        return validate_outbound_url(url, allow_private=allow_private_targets)
+    except ValueError as error:
+        raise ManifestValidationError(
+            message=f"invalid target URL {url!r}: {error}",
+            context={"errors": ({"path": path, "message": str(error)},)},
+        ) from error
+
+
+def _validate_target_credential_hook(credential_hook: str) -> str:
+    try:
+        return validate_credential_hook(credential_hook)
+    except ValueError as error:
+        raise ManifestValidationError(
+            message=f"invalid target credential_hook {credential_hook!r}: {error}",
+            context={"errors": ({"path": "target.credential_hook", "message": str(error)},)},
+        ) from error
+
+
+def _load_http_target(
+    config: HttpTargetConfig,
+    *,
+    allow_private_targets: bool = False,
+) -> ExecutionTarget:
     # The manifest file itself never contains an actual secret/API key
     # (design §12). Instead it can name a credential_hook -- a string this
     # code looks up as an environment-variable name, right here, at run
     # time. The resulting token is never written into or saved back to the
     # manifest file.
+    validated_url = _validate_target_url(
+        config.url,
+        path="target.url",
+        allow_private_targets=allow_private_targets,
+    )
     headers = None
     if config.credential_hook:
-        import os
-
-        token = os.environ.get(config.credential_hook)
+        hook_name = _validate_target_credential_hook(config.credential_hook)
+        token = os.environ.get(hook_name)
         if token:
 
             def _headers() -> dict[str, str]:
                 return {"Authorization": f"Bearer {token}"}
 
             headers = _headers
-    client = httpx.AsyncClient(timeout=30.0)
-    return HttpTarget(client=client, url=config.url, name=config.url, headers=headers)
+    client = httpx.AsyncClient(timeout=30.0, follow_redirects=False)
+    return HttpTarget(
+        client=client,
+        url=validated_url,
+        name=validated_url,
+        headers=headers,
+        allow_private_targets=allow_private_targets,
+    )
 
 
 def _resolve_provider_token(
@@ -818,8 +865,32 @@ def _resolve_provider_token(
     credential_hook: str | None,
     default_env_var: str,
     base_url: str | None,
+    default_base_url: str,
+    allow_private_targets: bool = False,
 ) -> str | None:
-    """Resolve an API key from the environment, failing fast if missing."""
+    """Resolve an API key from the environment, failing fast if invalid or missing."""
+    if credential_hook is not None:
+        _validate_target_credential_hook(credential_hook)
+        if not allow_private_targets and is_custom_base_url(
+            base_url, default_base_url=default_base_url
+        ):
+            raise ManifestValidationError(
+                message=(
+                    f"{provider} target cannot pair a custom base_url with credential_hook "
+                    "without --allow-private-targets"
+                ),
+                context={
+                    "errors": (
+                        {
+                            "path": "target.base_url",
+                            "message": (
+                                "pairing a custom base_url with credential_hook requires "
+                                "--allow-private-targets"
+                            ),
+                        },
+                    )
+                },
+            )
     env_var = credential_hook or (default_env_var if base_url is None else None)
     if env_var is None:
         return None
@@ -849,27 +920,39 @@ def _resolve_provider_token(
     return token
 
 
-def _load_openai_target(config: OpenAiTargetConfig) -> ExecutionTarget:
+def _load_openai_target(
+    config: OpenAiTargetConfig,
+    *,
+    allow_private_targets: bool = False,
+) -> ExecutionTarget:
     from jinja2 import TemplateError
 
     from agentic_evalkit.targets.openai import DEFAULT_OPENAI_BASE_URL, OpenAiTarget
 
+    effective_base_url = _validate_target_url(
+        config.base_url or DEFAULT_OPENAI_BASE_URL,
+        path="target.base_url",
+        allow_private_targets=allow_private_targets,
+    )
     token = _resolve_provider_token(
         provider="openai",
         credential_hook=config.credential_hook,
         default_env_var="OPENAI_API_KEY",
         base_url=config.base_url,
+        default_base_url=DEFAULT_OPENAI_BASE_URL,
+        allow_private_targets=allow_private_targets,
     )
     headers = (lambda: {"Authorization": f"Bearer {token}"}) if token else None
     client = httpx.AsyncClient(
-        timeout=httpx.Timeout(connect=30.0, read=120.0, write=30.0, pool=30.0)
+        timeout=httpx.Timeout(connect=30.0, read=120.0, write=30.0, pool=30.0),
+        follow_redirects=False,
     )
     try:
         return OpenAiTarget(
             client=client,
             model=config.model,
             name=config.model,
-            base_url=config.base_url or DEFAULT_OPENAI_BASE_URL,
+            base_url=effective_base_url,
             headers=headers,
             system_prompt=config.system_prompt,
             prompt_field=config.prompt_field,
@@ -879,6 +962,7 @@ def _load_openai_target(config: OpenAiTargetConfig) -> ExecutionTarget:
             max_tokens=config.max_tokens,
             top_p=config.top_p,
             seed=config.seed,
+            allow_private_targets=allow_private_targets,
         )
     except (TemplateError, ValueError) as exc:
         raise ManifestValidationError(
@@ -887,27 +971,39 @@ def _load_openai_target(config: OpenAiTargetConfig) -> ExecutionTarget:
         ) from exc
 
 
-def _load_anthropic_target(config: AnthropicTargetConfig) -> ExecutionTarget:
+def _load_anthropic_target(
+    config: AnthropicTargetConfig,
+    *,
+    allow_private_targets: bool = False,
+) -> ExecutionTarget:
     from jinja2 import TemplateError
 
     from agentic_evalkit.targets.anthropic import DEFAULT_ANTHROPIC_BASE_URL, AnthropicTarget
 
+    effective_base_url = _validate_target_url(
+        config.base_url or DEFAULT_ANTHROPIC_BASE_URL,
+        path="target.base_url",
+        allow_private_targets=allow_private_targets,
+    )
     token = _resolve_provider_token(
         provider="anthropic",
         credential_hook=config.credential_hook,
         default_env_var="ANTHROPIC_API_KEY",
         base_url=config.base_url,
+        default_base_url=DEFAULT_ANTHROPIC_BASE_URL,
+        allow_private_targets=allow_private_targets,
     )
     headers = (lambda: {"x-api-key": token}) if token else None
     client = httpx.AsyncClient(
-        timeout=httpx.Timeout(connect=30.0, read=120.0, write=30.0, pool=30.0)
+        timeout=httpx.Timeout(connect=30.0, read=120.0, write=30.0, pool=30.0),
+        follow_redirects=False,
     )
     try:
         return AnthropicTarget(
             client=client,
             model=config.model,
             name=config.model,
-            base_url=config.base_url or DEFAULT_ANTHROPIC_BASE_URL,
+            base_url=effective_base_url,
             headers=headers,
             system_prompt=config.system_prompt,
             prompt_field=config.prompt_field,
@@ -917,6 +1013,7 @@ def _load_anthropic_target(config: AnthropicTargetConfig) -> ExecutionTarget:
             max_tokens=config.max_tokens,
             top_p=config.top_p,
             anthropic_version=config.anthropic_version,
+            allow_private_targets=allow_private_targets,
         )
     except (TemplateError, ValueError) as exc:
         raise ManifestValidationError(
@@ -929,16 +1026,17 @@ def _build_target(
     config: CliTarget,
     *,
     search_dir: Path | None = None,
+    allow_private_targets: bool = False,
 ) -> ExecutionTarget:
     if isinstance(config, CallableTargetConfig):
         return _load_callable_target(config, search_dir=search_dir)
     if isinstance(config, SubprocessTargetConfig):
         return _load_subprocess_target(config)
     if isinstance(config, OpenAiTargetConfig):
-        return _load_openai_target(config)
+        return _load_openai_target(config, allow_private_targets=allow_private_targets)
     if isinstance(config, AnthropicTargetConfig):
-        return _load_anthropic_target(config)
-    return _load_http_target(config)
+        return _load_anthropic_target(config, allow_private_targets=allow_private_targets)
+    return _load_http_target(config, allow_private_targets=allow_private_targets)
 
 
 def _require_known_component(name: str, table: dict[str, object], *, kind: str) -> None:
@@ -1333,6 +1431,16 @@ def run(
     yes: Annotated[
         bool, typer.Option("--yes", help="Skip the interactive confirmation prompt.")
     ] = False,
+    allow_private_targets: Annotated[
+        bool,
+        typer.Option(
+            "--allow-private-targets",
+            help=(
+                "Allow private/loopback HTTP target URLs and pairing a custom "
+                "base_url with a credential_hook (for trusted local servers)."
+            ),
+        ),
+    ] = False,
     offline: Annotated[
         bool, typer.Option("--offline", help="Only use exact cached dataset pages.")
     ] = False,
@@ -1402,6 +1510,7 @@ def run(
     document = run_cli_command(
         lambda: load_manifest(
             manifest_path,
+            allow_private_targets=allow_private_targets,
             allow_private_judge_url=allow_private_judge_url,
         ),
         debug=debug,
@@ -1463,7 +1572,11 @@ def run(
 
     run_cli_command(_validate_components, debug=debug)
     target = run_cli_command(
-        lambda: _build_target(document.target, search_dir=manifest_path.resolve().parent),
+        lambda: _build_target(
+            document.target,
+            search_dir=manifest_path.resolve().parent,
+            allow_private_targets=allow_private_targets,
+        ),
         debug=debug,
     )
 
@@ -1711,10 +1824,14 @@ def write_canonical_report(result: EvalRunResult, destination_dir: Path) -> Path
     return report_path
 
 
-def build_target_for_document(document: ManifestDocument) -> ExecutionTarget:
+def build_target_for_document(
+    document: ManifestDocument,
+    *,
+    allow_private_targets: bool = False,
+) -> ExecutionTarget:
     """Construct the concrete execution target ``document.target`` describes.
 
     Exposed so tests/tools can build the same target a ``run`` invocation
     would use without duplicating the ``_build_target`` dispatch table.
     """
-    return _build_target(document.target)
+    return _build_target(document.target, allow_private_targets=allow_private_targets)

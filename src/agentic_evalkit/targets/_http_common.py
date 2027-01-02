@@ -22,6 +22,24 @@ from jinja2 import StrictUndefined, Template
 from jinja2.sandbox import SandboxedEnvironment
 
 from agentic_evalkit.models import ExecutionStatus, NormalizedExecutionResult
+from agentic_evalkit.models._http_security import (
+    ALLOWED_CREDENTIAL_HOOK_NAMES as ALLOWED_CREDENTIAL_HOOK_NAMES,
+)
+from agentic_evalkit.models._http_security import (
+    ALLOWED_CREDENTIAL_HOOK_PREFIXES as ALLOWED_CREDENTIAL_HOOK_PREFIXES,
+)
+from agentic_evalkit.models._http_security import (
+    HostResolver as HostResolver,
+)
+from agentic_evalkit.models._http_security import (
+    is_custom_base_url as is_custom_base_url,
+)
+from agentic_evalkit.models._http_security import (
+    validate_credential_hook as validate_credential_hook,
+)
+from agentic_evalkit.models._http_security import (
+    validate_outbound_url as validate_outbound_url,
+)
 from agentic_evalkit.targets._errors import build_target_error_result
 
 if TYPE_CHECKING:
@@ -186,6 +204,8 @@ async def post_json_with_retries(
     max_delay_seconds: float = DEFAULT_MAX_DELAY_SECONDS,
     retryable_status_codes: frozenset[int] = DEFAULT_RETRYABLE_STATUS_CODES,
     sleep: SleepFn = default_sleep,
+    allow_private_targets: bool = False,
+    resolver: HostResolver | None = None,
 ) -> HttpAttemptResult:
     """POST ``payload`` as JSON with timeout isolation, bounded retries, and header redaction."""
     try:
@@ -200,6 +220,8 @@ async def post_json_with_retries(
                 max_delay_seconds=max_delay_seconds,
                 retryable_status_codes=retryable_status_codes,
                 sleep=sleep,
+                allow_private_targets=allow_private_targets,
+                resolver=resolver,
             )
     except TimeoutError:
         return HttpAttemptResult(
@@ -222,6 +244,8 @@ async def _post_loop(
     max_delay_seconds: float,
     retryable_status_codes: frozenset[int],
     sleep: SleepFn,
+    allow_private_targets: bool = False,
+    resolver: HostResolver | None = None,
 ) -> HttpAttemptResult:
     request_headers = redact_headers(dict(headers())) if headers else {}
     last_error_type = "UnknownError"
@@ -229,8 +253,28 @@ async def _post_loop(
 
     for retry_index in range(max_retries + 1):
         try:
+            validate_outbound_url(
+                url,
+                allow_private=allow_private_targets,
+                resolver=resolver,
+            )
+        except ValueError as exc:
+            return HttpAttemptResult(
+                response=None,
+                request_headers=request_headers,
+                status=ExecutionStatus.ERROR,
+                error_type="InvalidTargetUrl",
+                error_message=str(exc),
+            )
+
+        try:
             raw_headers = dict(headers()) if headers else {}
-            response = await client.post(url, json=payload, headers=raw_headers)
+            response = await client.post(
+                url,
+                json=payload,
+                headers=raw_headers,
+                follow_redirects=False,
+            )
         except httpx.TransportError as exc:
             last_error_type = type(exc).__name__
             last_error_message = _transport_error_message(exc)
@@ -249,6 +293,19 @@ async def _post_loop(
                 status=ExecutionStatus.ERROR,
                 error_type=last_error_type,
                 error_message=last_error_message,
+            )
+
+        if response.is_redirect or 300 <= response.status_code < 400:
+            return HttpAttemptResult(
+                response=None,
+                request_headers=request_headers,
+                status=ExecutionStatus.ERROR,
+                error_type="RedirectBlockedError",
+                error_message=(
+                    "HTTP redirects are disabled for target requests "
+                    f"(received status {response.status_code})"
+                ),
+                response_status=response.status_code,
             )
 
         if response.status_code in retryable_status_codes:

@@ -66,6 +66,7 @@ class HttpTarget:
         base_delay_seconds: float = _DEFAULT_BASE_DELAY_SECONDS,
         max_delay_seconds: float = _DEFAULT_MAX_DELAY_SECONDS,
         sleep: SleepFn = _default_sleep,
+        allow_private_targets: bool = False,
     ) -> None:
         self._client = client
         self._url = url
@@ -75,6 +76,7 @@ class HttpTarget:
         self._base_delay_seconds = base_delay_seconds
         self._max_delay_seconds = max_delay_seconds
         self._sleep = sleep
+        self._allow_private_targets = allow_private_targets
         self._fingerprint = _fingerprint(name, url)
 
     async def execute(
@@ -104,6 +106,7 @@ class HttpTarget:
             max_delay_seconds=self._max_delay_seconds,
             retryable_status_codes=_RETRYABLE_STATUS_CODES,
             sleep=self._sleep,
+            allow_private_targets=self._allow_private_targets,
         )
         if outcome.response is None:
             return self._error_result(

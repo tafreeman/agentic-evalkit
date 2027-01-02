@@ -1787,7 +1787,7 @@ def test_init_local_qa_template_with_explicit_targets_skips_starter_file(
             "--target-url",
             "https://agent.example.com/eval",
             "--credential-hook",
-            "AGENT_TOKEN",
+            "AGENTIC_EVALKIT_AGENT_TOKEN",
         ],
     )
     assert http_res.exit_code == 0, http_res.stdout
@@ -1797,7 +1797,7 @@ def test_init_local_qa_template_with_explicit_targets_skips_starter_file(
     http_doc = load_manifest(http_dir / "eval.yaml")
     assert isinstance(http_doc.target, HttpTargetConfig)
     assert http_doc.target.url == "https://agent.example.com/eval"
-    assert http_doc.target.credential_hook == "AGENT_TOKEN"
+    assert http_doc.target.credential_hook == "AGENTIC_EVALKIT_AGENT_TOKEN"
 
     callable_dir = tmp_path / "callable_case"
     callable_res = runner.invoke(
@@ -1921,13 +1921,13 @@ def test_init_preset_preserves_defaults_and_supports_custom_targets(tmp_path: Pa
             "--target-url",
             "https://agent.example.com/eval",
             "--credential-hook",
-            "AGENT_TOKEN",
+            "AGENTIC_EVALKIT_AGENT_TOKEN",
         ],
     )
     assert res_http.exit_code == 0, res_http.stdout
     assert load_manifest(http_out).target == HttpTargetConfig(
         url="https://agent.example.com/eval",
-        credential_hook="AGENT_TOKEN",
+        credential_hook="AGENTIC_EVALKIT_AGENT_TOKEN",
     )
 
 
