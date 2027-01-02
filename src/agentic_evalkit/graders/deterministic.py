@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+import math
 import re
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal
+
+import regex
 
 from agentic_evalkit.errors import DatasetSchemaMismatch
 from agentic_evalkit.graders.composite import CompositeGrader, WeightedGrader
@@ -18,6 +22,7 @@ from agentic_evalkit.models import (
     NormalizedExecutionResult,
 )
 from agentic_evalkit.models.assertions import (
+    DEFAULT_MAX_REGEX_PATTERN_LENGTH,
     AssertionConfig,
     AssertionsGraderConfig,
     ContainsAllAssertion,
@@ -40,6 +45,9 @@ if TYPE_CHECKING:
     from agentic_evalkit.ports.graders import Grader
 
 __all__ = [
+    "DEFAULT_MAX_REGEX_INPUT_LENGTH",
+    "DEFAULT_MAX_REGEX_PATTERN_LENGTH",
+    "DEFAULT_REGEX_TIMEOUT_SECONDS",
     "ContainsGrader",
     "ContainsSetGrader",
     "IsJsonGrader",
@@ -51,6 +59,8 @@ __all__ = [
 ]
 
 _DEFAULT_OUTPUT_PATH: FieldPath = ("answer",)
+DEFAULT_MAX_REGEX_INPUT_LENGTH: int = 65_536
+DEFAULT_REGEX_TIMEOUT_SECONDS: float = 0.5
 
 
 def _unavailable_result(
@@ -467,8 +477,53 @@ class StartsWithGrader:
         )
 
 
+def _error_result(
+    *,
+    sample: EvalSample,
+    grader: str,
+    grader_type: str,
+    reason: str,
+    now: datetime,
+    extra: dict[str, Any] | None = None,
+) -> GradeResult:
+    evidence: dict[str, Any] = {"reason": reason}
+    if extra:
+        evidence.update(extra)
+    return GradeResult(
+        sample_id=sample.sample_id,
+        grader=grader,
+        grader_type=grader_type,
+        status=GradeStatus.ERROR,
+        score=None,
+        hard_gate=False,
+        evidence=evidence,
+        created_at=now,
+    )
+
+
+def _translate_re_flags(flags: int) -> int:
+    """Translate stdlib ``re`` flag bitmasks into ``regex`` flag bitmasks."""
+    translated = flags
+    if translated & int(re.ASCII):
+        translated = (translated & ~int(re.ASCII)) | int(regex.ASCII)
+    return translated
+
+
+def _search_regex_with_timeout(
+    compiled: regex.Pattern[str],
+    text: str,
+    timeout_seconds: float,
+) -> regex.Match[str] | None:
+    return compiled.search(text, timeout=timeout_seconds)
+
+
 class RegexGrader:
-    """Checks whether the extracted output matches a regex pattern (or ``sample.reference``)."""
+    """Checks whether the extracted output matches a regex pattern (or ``sample.reference``).
+
+    Pattern length, input text length, and matching execution time are bounded so
+    catastrophic backtracking fails closed to :data:`GradeStatus.ERROR` without
+    blocking the asyncio event loop.
+    """
 
     def __init__(
         self,
@@ -477,12 +532,28 @@ class RegexGrader:
         pattern: str | None = None,
         flags: int = 0,
         output_path: FieldPath = _DEFAULT_OUTPUT_PATH,
+        max_pattern_length: int = DEFAULT_MAX_REGEX_PATTERN_LENGTH,
+        max_input_length: int = DEFAULT_MAX_REGEX_INPUT_LENGTH,
+        timeout_seconds: float = DEFAULT_REGEX_TIMEOUT_SECONDS,
     ) -> None:
+        if max_pattern_length < 1:
+            raise ValueError(f"max_pattern_length must be >= 1, got {max_pattern_length}")
+        if max_input_length < 1:
+            raise ValueError(f"max_input_length must be >= 1, got {max_input_length}")
+        if not math.isfinite(timeout_seconds) or timeout_seconds <= 0:
+            raise ValueError(f"timeout_seconds must be finite and > 0, got {timeout_seconds!r}")
+        if pattern is not None and len(pattern) > max_pattern_length:
+            raise ValueError(
+                f"regex pattern length {len(pattern)} exceeds maximum {max_pattern_length}"
+            )
         self._name = name
         self._pattern = pattern
-        self._flags = flags
-        self._compiled: re.Pattern[str] | None = (
-            re.compile(pattern, flags) if pattern is not None else None
+        self._flags = _translate_re_flags(flags)
+        self._max_pattern_length = max_pattern_length
+        self._max_input_length = max_input_length
+        self._timeout_seconds = timeout_seconds
+        self._compiled: regex.Pattern[str] | None = (
+            regex.compile(pattern, self._flags) if pattern is not None else None
         )
         self._output_path = output_path
 
@@ -512,24 +583,67 @@ class RegexGrader:
                     now=now,
                 )
             active_pattern = sample.reference
-            try:
-                compiled = re.compile(active_pattern, self._flags)
-            except re.error as error:
-                return GradeResult(
-                    sample_id=sample.sample_id,
+            if len(active_pattern) > self._max_pattern_length:
+                return _error_result(
+                    sample=sample,
                     grader=self._name,
                     grader_type="regex",
-                    status=GradeStatus.ERROR,
-                    score=None,
-                    hard_gate=False,
-                    evidence={
-                        "reason": f"invalid regex pattern: {error}",
-                        "pattern": active_pattern,
+                    reason=(
+                        f"regex pattern length {len(active_pattern)} exceeds maximum "
+                        f"{self._max_pattern_length}"
+                    ),
+                    now=now,
+                    extra={
+                        "pattern_length": len(active_pattern),
+                        "max_pattern_length": self._max_pattern_length,
                     },
-                    created_at=now,
+                )
+            try:
+                compiled = regex.compile(active_pattern, self._flags)
+            except regex.error as error:
+                return _error_result(
+                    sample=sample,
+                    grader=self._name,
+                    grader_type="regex",
+                    reason=f"invalid regex pattern: {error}",
+                    now=now,
+                    extra={"pattern": active_pattern},
                 )
 
-        match = compiled.search(text)
+        if len(text) > self._max_input_length:
+            return _error_result(
+                sample=sample,
+                grader=self._name,
+                grader_type="regex",
+                reason=(f"regex input length {len(text)} exceeds maximum {self._max_input_length}"),
+                now=now,
+                extra={
+                    "pattern": active_pattern,
+                    "input_length": len(text),
+                    "max_input_length": self._max_input_length,
+                },
+            )
+
+        try:
+            match = await asyncio.to_thread(
+                _search_regex_with_timeout,
+                compiled,
+                text,
+                self._timeout_seconds,
+            )
+        except TimeoutError:
+            return _error_result(
+                sample=sample,
+                grader=self._name,
+                grader_type="regex",
+                reason=f"regex matching timed out after {self._timeout_seconds}s",
+                now=now,
+                extra={
+                    "pattern": active_pattern,
+                    "timeout_seconds": self._timeout_seconds,
+                },
+            )
+
         return _pass_fail_result(
             sample=sample,
             grader=self._name,
